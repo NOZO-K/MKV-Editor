@@ -1,0 +1,8 @@
+[package]
+name = "ebml"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+thiserror = "2"
+memmap2 = "0.9"

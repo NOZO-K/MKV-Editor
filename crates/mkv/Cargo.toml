@@ -1,0 +1,10 @@
+[package]
+name = "mkv"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+ebml = { path = "../ebml" }
+thiserror = "2"
+memmap2 = "0.9"
+crc32fast = "1"

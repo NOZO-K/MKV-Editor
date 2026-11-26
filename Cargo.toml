@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/ebml", "crates/mkv", "crates/edit", "crates/subs", "crates/cli", "app"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"

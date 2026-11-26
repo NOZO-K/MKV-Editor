@@ -1,0 +1,36 @@
+pub const EBML: u32 = 0x1A45DFA3;
+pub const DOCTYPE: u32 = 0x4282;
+pub const SEGMENT: u32 = 0x18538067;
+pub const SEEK_HEAD: u32 = 0x114D9B74;
+pub const INFO: u32 = 0x1549A966;
+pub const TRACKS: u32 = 0x1654AE6B;
+pub const CLUSTERS: u32 = 0x1F43B675;
+pub const CUES: u32 = 0x1C53BB6B;
+pub const TAGS: u32 = 0x1254C367;
+pub const ATTACHMENTS: u32 = 0x1941A469;
+pub const CHAPTERS: u32 = 0x1043A770;
+
+pub const TRACK_ENTRY: u32 = 0xAE;
+pub const TRACK_NUMBER: u32 = 0xD7;
+pub const TRACK_TYPE: u32 = 0x83;
+pub const CODEC_ID: u32 = 0x86;
+pub const CODEC_PRIVATE: u32 = 0x63A2;
+pub const LANGUAGE: u32 = 0x22B59C;
+pub const NAME: u32 = 0x536E;
+
+pub const TIMESTAMP: u32 = 0xE7;
+pub const SIMPLE_BLOCK: u32 = 0xA3;
+pub const BLOCK_GROUP: u32 = 0xA0;
+pub const BLOCK: u32 = 0xA1;
+pub const BLOCK_DURATION: u32 = 0x9B;
+pub const CRC32: u32 = 0xBF;
+pub const TIMESTAMP_SCALE: u32 = 0x2AD7B1;
+pub const SEEK: u32 = 0x4DBB;
+pub const SEEK_ID: u32 = 0x53AB;
+pub const SEEK_POSITION: u32 = 0x53AC;
+pub const CUE_POINT: u32 = 0xBB;
+pub const CUE_TRACK_POSITIONS: u32 = 0xB7;
+pub const CUE_CLUSTER_POSITION: u32 = 0xF1;
+pub const CUE_RELATIVE_POSITION: u32 = 0xF0;
+pub const CLUSTER_POSITION: u32 = 0xA7;
+pub const CLUSTER_PREV_SIZE: u32 = 0xAB;

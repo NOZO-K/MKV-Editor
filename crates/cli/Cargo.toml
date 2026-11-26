@@ -1,0 +1,10 @@
+[package]
+name = "mkvsub"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+mkv = { path = "../mkv" }
+ebml = { path = "../ebml" }
+edit = { path = "../edit" }
+subs = { path = "../subs" }

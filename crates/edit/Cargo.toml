@@ -1,0 +1,10 @@
+[package]
+name = "edit"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+ebml = { path = "../ebml" }
+mkv = { path = "../mkv" }
+thiserror = "2"
+crc32fast = "1"

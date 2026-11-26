@@ -1,0 +1,445 @@
+use edit::{apply, commit_rewrite, journal_path, plan, recover, tail_path, write_journal, Edit, Level, Recovery};
+use std::io::{Seek, SeekFrom, Write};
+use mkv::MkvFile;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata").join(name)
+}
+
+fn copy_to_tmp(src: &str, dst: &str) -> PathBuf {
+    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(dst);
+    fs::copy(fixture(src), &p).unwrap();
+    p
+}
+
+/// Text of every block of `track`, in file order.
+fn texts(path: &Path, track: u64) -> Vec<String> {
+    let f = MkvFile::open(path).unwrap();
+    let mut v: Vec<_> = f.subtitle_blocks(track).unwrap();
+    v.sort_by_key(|b| b.timestamp);
+    v.iter()
+        .map(|b| String::from_utf8(f.bytes()[b.text_offset as usize..(b.text_offset + b.text_len) as usize].to_vec()).unwrap())
+        .collect()
+}
+
+fn edit_of(path: &Path, track: u64, idx: usize, text: &str) -> (MkvFile, Vec<Edit>) {
+    let f = MkvFile::open(path).unwrap();
+    let mut b = f.subtitle_blocks(track).unwrap();
+    b.sort_by_key(|b| b.timestamp);
+    let e = Edit { block: b[idx], new_data: text.as_bytes().to_vec() };
+    (f, vec![e])
+}
+
+const SRT: u64 = 3;
+
+#[test]
+fn shrink_keeps_length_and_everything_else() {
+    let path = copy_to_tmp("sample.mkv", "shrink.mkv");
+    let before = fs::read(&path).unwrap();
+    let (f, edits) = edit_of(&path, SRT, 1, "Short");
+    let p = plan(&f, &edits, false).unwrap();
+    assert_eq!(p.level, Level::InPlace);
+    assert_eq!(p.new_len, p.orig_len);
+    drop(f);
+    apply(&path, &p).unwrap();
+
+    let after = fs::read(&path).unwrap();
+    assert_eq!(after.len(), before.len());
+    let changed: Vec<usize> = (0..before.len()).filter(|&i| before[i] != after[i]).collect();
+    let (lo, hi) = (*changed.first().unwrap(), *changed.last().unwrap());
+    assert!(hi - lo < 64, "only the block region may change, got {lo}..{hi}");
+    assert_eq!(texts(&path, SRT), ["Hello world", "Short", "Third"]);
+    assert_eq!(texts(&path, 4).len(), 2);
+    assert!(!journal_path(&path).exists());
+}
+
+#[test]
+fn shrink_then_grow_back_restores_original_bytes() {
+    let path = copy_to_tmp("sample.mkv", "roundtrip.mkv");
+    let before = fs::read(&path).unwrap();
+    let (f, e) = edit_of(&path, SRT, 1, "Short");
+    let p = plan(&f, &e, false).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+
+    // Grow back into the Void left behind: still in place.
+    let (f, e) = edit_of(&path, SRT, 1, "Second line éàç");
+    let p = plan(&f, &e, false).unwrap();
+    assert_eq!(p.level, Level::InPlace);
+    drop(f);
+    apply(&path, &p).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn unchanged_edit_is_noop() {
+    let path = copy_to_tmp("sample.mkv", "noop.mkv");
+    let (f, e) = edit_of(&path, SRT, 0, "Hello world");
+    let p = plan(&f, &e, false).unwrap();
+    assert_eq!(p.level, Level::None);
+    assert!(p.patches.is_empty());
+}
+
+#[test]
+fn undo_journal_rolls_back_interrupted_in_place_edit() {
+    let path = copy_to_tmp("sample.mkv", "crash_undo.mkv");
+    let before = fs::read(&path).unwrap();
+    let (f, e) = edit_of(&path, SRT, 1, "Short");
+    let p = plan(&f, &e, false).unwrap();
+    drop(f);
+    // Crash simulation: journal persisted, patches written, commit never happened.
+    write_journal(&path, &p).unwrap();
+    let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    for patch in &p.patches {
+        f.seek(SeekFrom::Start(patch.offset)).unwrap();
+        f.write_all(&patch.bytes).unwrap();
+    }
+    drop(f);
+    assert_ne!(fs::read(&path).unwrap(), before);
+    assert_eq!(recover(&path).unwrap(), Recovery::RolledBack);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!journal_path(&path).exists());
+}
+
+#[test]
+fn incomplete_journal_is_discarded() {
+    let path = copy_to_tmp("sample.mkv", "partial.mkv");
+    let before = fs::read(&path).unwrap();
+    fs::write(journal_path(&path), b"MKVJ1\x00\x00").unwrap(); // truncated
+    assert_eq!(recover(&path).unwrap(), Recovery::Nothing);
+    assert!(!journal_path(&path).exists());
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn max_data_len_is_exact_boundary() {
+    let path = copy_to_tmp("sample.mkv", "cap.mkv");
+    let f = MkvFile::open(&path).unwrap();
+    let mut b = f.subtitle_blocks(SRT).unwrap();
+    b.sort_by_key(|b| b.timestamp);
+    let cap = edit::max_data_len(&f, &b[1]);
+    let orig = b[1].text_len as usize;
+    assert_eq!(cap, orig, "fresh mkvmerge file has no spare room in that block");
+    let ok = Edit { block: b[1], new_data: vec![b'a'; cap] };
+    assert_eq!(plan(&f, &[ok], false).unwrap().level, Level::InPlace);
+    let too_big = Edit { block: b[1], new_data: vec![b'a'; cap + 1] };
+    assert!(plan(&f, &[too_big], false).is_err());
+}
+
+const LONG: &str = "A line much longer than the original one, with accents éàç, and even a little more text after that.";
+
+fn assert_index_ok(path: &Path) {
+    let f = MkvFile::open(path).unwrap();
+    assert_eq!(mkv::check_index(&f), Vec::<String>::new(), "SeekHead/Cues must stay consistent");
+    for h in &f.top_level {
+        if let Some(crc) = mkv::cluster_crc(f.bytes(), h) {
+            assert_eq!(crc.stored, crc.computed, "CRC of element 0x{:X}", h.id);
+        }
+    }
+}
+
+#[test]
+fn growth_without_permission_is_refused_and_reports_cost() {
+    let path = copy_to_tmp("sample.mkv", "refuse.mkv");
+    let (f, e) = edit_of(&path, SRT, 1, LONG);
+    match plan(&f, &e, false) {
+        Err(edit::Error::NoRoom { count: 1, rewrite_bytes }) => assert!(rewrite_bytes > 0),
+        other => panic!("expected NoRoom, got {other:?}"),
+    }
+}
+
+#[test]
+fn growth_shifts_tail_and_keeps_subtitle_in_place() {
+    let path = copy_to_tmp("sample.mkv", "grow.mkv");
+    let before = fs::read(&path).unwrap();
+    assert_index_ok(&path);
+    let (f, e) = edit_of(&path, SRT, 1, LONG);
+    let clusters_before: Vec<u64> = f.clusters.iter().map(|c| c.header.offset).collect();
+    let p = plan(&f, &e, true).unwrap();
+    assert_eq!(p.level, Level::Rewrite);
+    assert!(p.new_len > p.orig_len);
+    drop(f);
+    apply(&path, &p).unwrap();
+
+    let after = fs::read(&path).unwrap();
+    assert_eq!(after.len() as u64, p.new_len);
+    assert!(!journal_path(&path).exists() && !tail_path(&path).exists());
+    assert_index_ok(&path);
+    let f = MkvFile::open(&path).unwrap();
+    assert_eq!(f.clusters.len(), clusters_before.len(), "no cluster added");
+    assert_eq!(f.clusters[0].header.offset, clusters_before[0]);
+    assert_eq!(f.segment().end, after.len() as u64, "Segment size updated");
+    // The subtitle must still sit in the cluster that covers its time (VLC reads sequentially).
+    let blocks = f.subtitle_blocks(SRT).unwrap();
+    let b = blocks.iter().find(|b| b.timestamp == 2000).unwrap();
+    assert_eq!(b.cluster.offset, clusters_before[0]);
+    drop(f);
+    assert_eq!(texts(&path, SRT), ["Hello world", LONG, "Third"]);
+    assert_eq!(texts(&path, 4).len(), 2);
+    // Other tracks' payload bytes survive untouched (video/audio frames just moved).
+    let video_probe = &before[before.len() - 3000..before.len() - 2000];
+    assert!(after.windows(video_probe.len()).any(|w| w == video_probe));
+}
+
+#[test]
+fn grow_then_shrink_back_keeps_index_valid() {
+    let path = copy_to_tmp("sample.mkv", "grow_shrink.mkv");
+    for text in [LONG, "x", "Second line éàç", &"y".repeat(500), "z"] {
+        let (f, e) = edit_of(&path, SRT, 1, text);
+        let p = plan(&f, &e, true).unwrap();
+        drop(f);
+        apply(&path, &p).unwrap();
+        assert_index_ok(&path);
+        assert_eq!(texts(&path, SRT)[1], text);
+        assert_eq!(texts(&path, 4).len(), 2);
+    }
+}
+
+#[test]
+fn growth_in_several_places_at_once() {
+    let path = copy_to_tmp("sample.mkv", "multi.mkv");
+    let f = MkvFile::open(&path).unwrap();
+    let mut b3 = f.subtitle_blocks(SRT).unwrap();
+    b3.sort_by_key(|b| b.timestamp);
+    let mut b4 = f.subtitle_blocks(4).unwrap();
+    b4.sort_by_key(|b| b.timestamp);
+    let edits = vec![
+        Edit { block: b3[0], new_data: LONG.as_bytes().to_vec() },
+        Edit { block: b3[2], new_data: format!("{LONG}{LONG}").into_bytes() },
+        Edit { block: b4[0], new_data: b"0,0,Default,,0,0,0,,An ASS line that is much longer than before".to_vec() },
+    ];
+    let p = plan(&f, &edits, true).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+    assert_index_ok(&path);
+    let t = texts(&path, SRT);
+    assert_eq!((t[0].as_str(), t[2].len()), (LONG, LONG.len() * 2));
+    assert!(texts(&path, 4)[0].contains("much longer"));
+}
+
+#[test]
+fn committed_rewrite_is_completed_after_crash() {
+    // Reference result from an uninterrupted run.
+    let ref_path = copy_to_tmp("sample.mkv", "redo_ref.mkv");
+    let (f, e) = edit_of(&ref_path, SRT, 1, LONG);
+    let p = plan(&f, &e, true).unwrap();
+    drop(f);
+    apply(&ref_path, &p).unwrap();
+
+    // Crash right after the commit record, before touching the file.
+    let path = copy_to_tmp("sample.mkv", "redo_crash.mkv");
+    let before = fs::read(&path).unwrap();
+    commit_rewrite(&path, &p).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before, "commit phase must not touch the file");
+    assert_eq!(recover(&path).unwrap(), Recovery::Completed);
+    assert_eq!(fs::read(&path).unwrap(), fs::read(&ref_path).unwrap());
+    assert_eq!(recover(&path).unwrap(), Recovery::Nothing);
+}
+
+#[test]
+fn crash_during_staging_leaves_file_untouched() {
+    let path = copy_to_tmp("sample.mkv", "stage_crash.mkv");
+    let before = fs::read(&path).unwrap();
+    fs::write(tail_path(&path), b"half written tail").unwrap(); // no journal yet
+    assert_eq!(recover(&path).unwrap(), Recovery::Nothing);
+    assert!(!tail_path(&path).exists());
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn ffmpeg_file_with_cluster_crc_survives_all_levels() {
+    let path = copy_to_tmp("crc.mkv", "crc_edit.mkv");
+    assert_index_ok(&path);
+    for text in ["Short", LONG, "Hello world", &"w".repeat(300)] {
+        let (f, e) = edit_of(&path, SRT, 0, text);
+        let p = plan(&f, &e, true).unwrap();
+        drop(f);
+        apply(&path, &p).unwrap();
+        assert_index_ok(&path);
+        assert_eq!(texts(&path, SRT)[0], text);
+    }
+}
+
+// ---------------------------------------------------------------- deletions
+
+fn delete_of(path: &Path, track: u64, idx: usize) -> (MkvFile, mkv::SubtitleBlock) {
+    let f = MkvFile::open(path).unwrap();
+    let mut b = f.subtitle_blocks(track).unwrap();
+    b.sort_by_key(|b| b.timestamp);
+    let blk = b[idx];
+    (f, blk)
+}
+
+#[test]
+fn delete_as_void_keeps_size_and_everything_else() {
+    let path = copy_to_tmp("sample.mkv", "del_void.mkv");
+    let before = fs::read(&path).unwrap();
+    let (f, blk) = delete_of(&path, SRT, 1);
+    let freed = blk.container.end - blk.container.offset;
+    let p = edit::plan_with(&f, &[], &[blk], edit::Options::default()).unwrap();
+    assert_eq!((p.level, p.new_len), (Level::InPlace, p.orig_len));
+    drop(f);
+    apply(&path, &p).unwrap();
+    let after = fs::read(&path).unwrap();
+    assert_eq!(after.len(), before.len());
+    let f = MkvFile::open(&path).unwrap();
+    let cues = f.top_level.iter().find(|h| h.id == mkv::ids::CUES).unwrap();
+    let (c0, c1) = (blk.container.offset as usize, blk.container.end as usize);
+    for i in (0..before.len()).filter(|&i| before[i] != after[i]) {
+        let in_block = (c0..c1).contains(&i);
+        let in_cues = (cues.offset as usize..cues.end as usize).contains(&i);
+        assert!(in_block || in_cues, "byte {i} changed outside the deleted block and Cues");
+    }
+    assert!(freed > 0);
+    assert_index_ok(&path);
+    assert_eq!(texts(&path, SRT), ["Hello world", "Third"]);
+    assert_eq!(texts(&path, 4).len(), 2);
+}
+
+#[test]
+fn delete_compacted_shrinks_file_and_fixes_index() {
+    let path = copy_to_tmp("sample.mkv", "del_compact.mkv");
+    let before_len = fs::metadata(&path).unwrap().len();
+    let (f, blk) = delete_of(&path, SRT, 1);
+    let freed = blk.container.end - blk.container.offset;
+    let opts = edit::Options { allow_rewrite: false, compact_deletions: true };
+    assert!(matches!(edit::plan_with(&f, &[], &[blk], opts), Err(edit::Error::CompactNeedsRewrite { .. })));
+    let p = edit::plan_with(&f, &[], &[blk], edit::Options { allow_rewrite: true, ..opts }).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+    let after_len = fs::metadata(&path).unwrap().len();
+    assert_eq!(after_len, before_len - freed, "the freed bytes must really be removed");
+    assert_index_ok(&path);
+    assert_eq!(texts(&path, SRT), ["Hello world", "Third"]);
+    assert_eq!(texts(&path, 4).len(), 2);
+}
+
+#[test]
+fn delete_every_line_then_edit_others_with_crc_file() {
+    let path = copy_to_tmp("crc.mkv", "del_crc.mkv");
+    for compact in [false, true] {
+        let (f, blk) = delete_of(&path, SRT, 0);
+        let p = edit::plan_with(&f, &[], &[blk], edit::Options { allow_rewrite: true, compact_deletions: compact }).unwrap();
+        drop(f);
+        apply(&path, &p).unwrap();
+        assert_index_ok(&path);
+    }
+    assert_eq!(texts(&path, SRT).len(), 1);
+    let (f, e) = edit_of(&path, SRT, 0, LONG);
+    let p = plan(&f, &e, true).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+    assert_index_ok(&path);
+    assert_eq!(texts(&path, SRT), [LONG]);
+}
+
+#[test]
+fn delete_and_edit_in_one_save() {
+    let path = copy_to_tmp("sample.mkv", "del_edit.mkv");
+    let f = MkvFile::open(&path).unwrap();
+    let mut b = f.subtitle_blocks(SRT).unwrap();
+    b.sort_by_key(|b| b.timestamp);
+    let edits = vec![Edit { block: b[2], new_data: LONG.as_bytes().to_vec() }];
+    let p = edit::plan_with(&f, &edits, &[b[0]], edit::Options { allow_rewrite: true, compact_deletions: true }).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+    assert_index_ok(&path);
+    assert_eq!(texts(&path, SRT), ["Second line éàç", LONG]);
+}
+
+// ---------------------------------------------------------------- new lines
+
+fn insert(timestamp: i64, text: &str) -> edit::Insert {
+    edit::Insert { track: SRT, timestamp, duration: 700, data: text.as_bytes().to_vec() }
+}
+
+fn rewrite_allowed() -> edit::Options {
+    edit::Options { allow_rewrite: true, compact_deletions: false }
+}
+
+#[test]
+fn insert_without_reserved_space_needs_permission_then_shifts() {
+    let path = copy_to_tmp("sample.mkv", "ins_shift.mkv");
+    let f = MkvFile::open(&path).unwrap();
+    let new = [insert(2500, "Brand new")];
+    assert!(matches!(
+        edit::plan_full(&f, &[], &[], &new, edit::Options::default()),
+        Err(edit::Error::NoRoom { count: 1, .. })
+    ));
+    let p = edit::plan_full(&f, &[], &[], &new, rewrite_allowed()).unwrap();
+    assert_eq!(p.level, Level::Rewrite);
+    drop(f);
+    apply(&path, &p).unwrap();
+    assert_index_ok(&path);
+    assert_eq!(texts(&path, SRT), ["Hello world", "Second line éàç", "Brand new", "Third"]);
+    let f = MkvFile::open(&path).unwrap();
+    let b = f.subtitle_blocks(SRT).unwrap().into_iter().find(|b| b.timestamp == 2500).unwrap();
+    assert_eq!(b.duration, Some(700));
+    assert_eq!(f.segment().end, f.bytes().len() as u64);
+}
+
+#[test]
+fn insert_reuses_space_reserved_by_a_deletion() {
+    let path = copy_to_tmp("sample.mkv", "ins_reuse.mkv");
+    let len = fs::metadata(&path).unwrap().len();
+    let (f, blk) = delete_of(&path, SRT, 1);
+    let p = edit::plan_with(&f, &[], &[blk], edit::Options::default()).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+
+    let f = MkvFile::open(&path).unwrap();
+    let p = edit::plan_full(&f, &[], &[], &[insert(blk.timestamp, "Back")], edit::Options::default()).unwrap();
+    assert_eq!((p.level, p.new_len), (Level::InPlace, len));
+    drop(f);
+    apply(&path, &p).unwrap();
+    assert_index_ok(&path);
+    assert_eq!(texts(&path, SRT), ["Hello world", "Back", "Third"]);
+    assert_eq!(texts(&path, 4).len(), 2);
+}
+
+#[test]
+fn several_inserts_with_edit_and_delete_on_crc_file() {
+    let path = copy_to_tmp("crc.mkv", "ins_crc.mkv");
+    let original = texts(&path, SRT);
+    let f = MkvFile::open(&path).unwrap();
+    let mut b = f.subtitle_blocks(SRT).unwrap();
+    b.sort_by_key(|b| b.timestamp);
+    let edits = [Edit { block: b[1], new_data: LONG.as_bytes().to_vec() }];
+    let new = [insert(b[1].timestamp, "same instant é"), insert(10, "beginning"), insert(11, "right after")];
+    let p = edit::plan_full(&f, &edits, &[b[0]], &new, rewrite_allowed()).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+    assert_index_ok(&path);
+    let after = texts(&path, SRT);
+    assert_eq!(after.len(), original.len() - 1 + 3);
+    for t in ["beginning", "right after", "same instant é", LONG] {
+        assert!(after.iter().any(|a| a == t), "{t} missing from {after:?}");
+    }
+}
+
+#[test]
+fn insert_too_far_from_any_cluster_is_refused() {
+    let path = copy_to_tmp("sample.mkv", "ins_far.mkv");
+    let f = MkvFile::open(&path).unwrap();
+    assert!(matches!(
+        edit::plan_full(&f, &[], &[], &[insert(10_000_000, "too far")], rewrite_allowed()),
+        Err(edit::Error::NoCluster { .. })
+    ));
+}
+
+#[test]
+fn rewrite_reports_monotonic_progress() {
+    let path = copy_to_tmp("sample.mkv", "progress.mkv");
+    let (f, e) = edit_of(&path, SRT, 1, LONG);
+    let p = plan(&f, &e, true).unwrap();
+    drop(f);
+    let mut seen = Vec::new();
+    edit::apply_with_progress(&path, &p, &mut |d, t| seen.push((d, t))).unwrap();
+    assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0));
+    let (done, total) = *seen.last().unwrap();
+    assert_eq!(done, total);
+}

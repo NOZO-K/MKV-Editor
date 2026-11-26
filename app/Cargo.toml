@@ -1,0 +1,17 @@
+[package]
+name = "mkv-editor"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+mkv = { path = "../crates/mkv" }
+edit = { path = "../crates/edit" }
+subs = { path = "../crates/subs" }
+eframe = "0.35.0"
+rfd = "0.18.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+
+[dev-dependencies]
+egui_kittest = "0.35"

@@ -1,0 +1,11 @@
+[package]
+name = "subs"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+mkv = { path = "../mkv" }
+edit = { path = "../edit" }
+encoding_rs = "0.8"
+chardetng = "0.1"
+thiserror = "2"
