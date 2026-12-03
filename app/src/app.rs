@@ -149,8 +149,13 @@ impl App {
                 (t.number, format!("#{} · {} · {}{}", t.number, lang, t.codec_id, name))
             })
             .collect();
+        let encoded = subs::encoded_text_tracks(&file);
         let Some(&(first, _)) = tracks.first() else {
-            return self.error("This file has no text subtitle track (SRT/ASS/WebVTT).");
+            return self.error(if encoded > 0 {
+                "The text subtitle tracks of this file are compressed or encrypted, which is not supported."
+            } else {
+                "This file has no text subtitle track (SRT/ASS/WebVTT)."
+            });
         };
         let track = track.filter(|t| tracks.iter().any(|(n, _)| n == t)).unwrap_or(first);
         self.loaded = Some(Loaded {
@@ -164,7 +169,9 @@ impl App {
             anchor: None,
             visible: vec![],
         });
-        self.status = note.map(|n| (false, n.to_string()));
+        let skipped = (encoded > 0)
+            .then(|| format!("{encoded} compressed or encrypted subtitle track(s) are not shown: editing them is not supported."));
+        self.status = note.map(str::to_string).or(skipped).map(|n| (false, n));
         self.load_track(track);
     }
 
@@ -322,6 +329,48 @@ impl App {
             after.map_or(0, |c| c.start_ms + c.duration_ms.unwrap_or(2000))
         });
         AddForm { start: subs::format_time(start), end: subs::format_time(start + 2000), ..Default::default() }
+    }
+
+    // ------------------------------------------------------------------ export
+
+    /// Suggested file name for the exported track: `movie.<language or track number>.<ext>`.
+    pub fn export_name(&self) -> Option<(String, &'static str)> {
+        let l = self.loaded.as_ref()?;
+        let t = l.file.as_ref()?.tracks.iter().find(|t| t.number == l.track)?;
+        let extension = subs::export_extension(&t.codec_id)?;
+        let stem = l.path.file_stem()?.to_string_lossy();
+        let tag = match t.language.as_deref() {
+            Some(language) if language != "und" => language.to_string(),
+            _ => format!("track{}", t.number),
+        };
+        Some((format!("{stem}.{tag}.{extension}"), extension))
+    }
+
+    /// Writes the shown track, unsaved edits included, to `destination`. The .mkv is not modified.
+    /// An existing destination is replaced: the file dialog has already asked.
+    pub fn export_to(&mut self, destination: &Path) {
+        let enc = subs::encoding_by_name(&self.enc_name);
+        let Some(l) = self.loaded.as_ref() else { return };
+        let Some(file) = l.file.as_ref() else { return };
+        let Some(t) = file.tracks.iter().find(|t| t.number == l.track) else { return };
+        let result = subs::export(file, t, &l.cues, enc)
+            .map_err(|e| e.to_string())
+            .and_then(|content| subs::write_export(&l.path, destination, &content, true).map_err(|e| e.to_string()));
+        let damaged = l.cues.iter().filter(|c| c.had_decode_errors).count();
+        let unsaved = if self.dirty() { ", unsaved changes included" } else { "" };
+        let count = l.cues.len();
+        match result {
+            Err(e) => self.error(format!("Export failed: {e}")),
+            Ok(()) if damaged > 0 => self.error(format!(
+                "Exported, but {damaged} line(s) have bytes that are invalid in {} and were replaced by a placeholder. \
+                 Choose the right encoding and export again.",
+                enc.name()
+            )),
+            Ok(()) => {
+                let name = destination.file_name().unwrap_or_default().to_string_lossy();
+                self.status = Some((false, format!("{count} line(s) exported to {name} (UTF-8{unsaved}).")));
+            }
+        }
     }
 
     // ------------------------------------------------------------------ saving

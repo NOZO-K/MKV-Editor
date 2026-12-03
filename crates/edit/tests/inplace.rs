@@ -443,3 +443,47 @@ fn rewrite_reports_monotonic_progress() {
     let (done, total) = *seen.last().unwrap();
     assert_eq!(done, total);
 }
+
+// ---------------------------------------------------------------- unknown-size elements
+
+/// Marks the Segment and every Cluster as "unknown size" (as live recordings do), keeping the
+/// width of each size field.
+fn make_sizes_unknown(path: &Path) {
+    let f = MkvFile::open(path).unwrap();
+    let mut fields = vec![(f.segment().offset + 4, f.segment().header_len - 4)];
+    fields.extend(f.clusters.iter().map(|c| (c.header.offset + 4, c.header.header_len - 4)));
+    drop(f);
+    let mut bytes = fs::read(path).unwrap();
+    for (at, width) in fields {
+        let value = ((1u64 << (7 * width)) - 1) | (1u64 << (7 * width));
+        bytes[at as usize..at as usize + width as usize].copy_from_slice(&value.to_be_bytes()[8 - width as usize..]);
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn unknown_size_clusters_are_split_and_editable() {
+    let path = copy_to_tmp("sample.mkv", "unknown.mkv");
+    let known: Vec<(u64, u64)> =
+        MkvFile::open(&path).unwrap().clusters.iter().map(|c| (c.header.offset, c.header.end)).collect();
+    assert!(known.len() > 1, "the fixture needs several clusters");
+    make_sizes_unknown(&path);
+
+    let f = MkvFile::open(&path).unwrap();
+    let found: Vec<(u64, u64)> = f.clusters.iter().map(|c| (c.header.offset, c.header.end)).collect();
+    assert_eq!(found, known);
+    drop(f);
+    assert_eq!(texts(&path, SRT), ["Hello world", "Second line éàç", "Third"]);
+
+    let (f, e) = edit_of(&path, SRT, 0, LONG);
+    let p = plan(&f, &e, true).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+    let f = MkvFile::open(&path).unwrap();
+    let p = edit::plan_full(&f, &[], &[], &[insert(2500, "Brand new")], rewrite_allowed()).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+    assert_index_ok(&path);
+    assert_eq!(texts(&path, SRT), [LONG, "Second line éàç", "Brand new", "Third"]);
+    assert_eq!(MkvFile::open(&path).unwrap().clusters.len(), known.len());
+}

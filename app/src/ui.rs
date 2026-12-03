@@ -23,6 +23,23 @@ fn pick_file(app: &mut App) {
     }
 }
 
+fn pick_export(app: &mut App) {
+    let Some((name, extension)) = app.export_name() else { return };
+    let mut dialog = rfd::FileDialog::new().add_filter("Subtitles", &[extension]).set_file_name(name);
+    if let Some(folder) = app.loaded.as_ref().and_then(|l| l.path.parent()) {
+        dialog = dialog.set_directory(folder);
+    }
+    if let Some(path) = dialog.save_file() {
+        app.export_to(&path);
+    }
+}
+
+/// Label of a shortcut using the platform's command key: "⌘S" on macOS, "Ctrl+S" on Linux/Windows.
+fn shortcut_label(key: &str) -> String {
+    let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+    format!("{command}{key}")
+}
+
 /// Keyboard shortcuts (`COMMAND` is ⌘ on macOS, Ctrl elsewhere).
 fn shortcuts(app: &mut App, ctx: &egui::Context) {
     let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
@@ -81,7 +98,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if app.loaded.is_none() {
             let color = if hovering { Color32::from_rgb(90, 160, 240) } else { ui.visuals().weak_text_color() };
             ui.centered_and_justified(|ui| {
-                ui.label(egui::RichText::new("Drop an .mkv file here (or ⌘O)").size(26.0).color(color));
+                ui.label(egui::RichText::new(format!("Drop a .mkv file here (or {})", shortcut_label("O"))).size(26.0).color(color));
             });
         } else {
             ui.add_enabled_ui(!busy, |ui| {
@@ -109,8 +126,9 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
     let n_selected = app.selected_count();
     let mut new_track = None;
     let mut enc_changed = false;
+    let mut export = false;
     ui.horizontal_wrapped(|ui| {
-        if ui.button("📂 Open…").on_hover_text("⌘O").clicked() {
+        if ui.button("📂 Open…").on_hover_text(shortcut_label("O")).clicked() {
             pick_file(app);
         }
         let Some(l) = app.loaded.as_ref() else {
@@ -152,7 +170,7 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
         if ui.add_enabled(dirty, egui::Button::new("Revert changes")).clicked() {
             app.revert();
         }
-        if ui.add_enabled(dirty, egui::Button::new("💾 Save")).on_hover_text("⌘S").clicked() {
+        if ui.add_enabled(dirty, egui::Button::new("💾 Save")).on_hover_text(shortcut_label("S")).clicked() {
             app.save(ui.ctx());
         }
         if ui.add_enabled(n_selected > 0, egui::Button::new(format!("🗑 Delete ({n_selected})"))).clicked() {
@@ -161,10 +179,16 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
         if ui.button("➕ Add line").clicked() {
             app.dialog = Some(Dialog::AddLine(app.new_add_form()));
         }
-        if ui.button("🔍 Search").on_hover_text("⌘F").clicked() {
+        if ui.button("🔍 Search").on_hover_text(shortcut_label("F")).clicked() {
             app.open_search();
         }
+        if ui.button("📤 Export…").on_hover_text("Save this track as a subtitle file (UTF-8)").clicked() {
+            export = true;
+        }
     });
+    if export {
+        pick_export(app);
+    }
     if let Some(t) = new_track {
         app.load_track(t);
     }

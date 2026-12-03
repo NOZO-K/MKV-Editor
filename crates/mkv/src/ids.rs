@@ -15,6 +15,7 @@ pub const TRACK_NUMBER: u32 = 0xD7;
 pub const TRACK_TYPE: u32 = 0x83;
 pub const CODEC_ID: u32 = 0x86;
 pub const CODEC_PRIVATE: u32 = 0x63A2;
+pub const CONTENT_ENCODINGS: u32 = 0x6D80;
 pub const LANGUAGE: u32 = 0x22B59C;
 pub const NAME: u32 = 0x536E;
 

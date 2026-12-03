@@ -114,6 +114,20 @@ fn add(path: &Path, track: u64, start: &str, end: &str, text: &str, allow_rewrit
     Ok(())
 }
 
+fn export(path: &Path, track: u64, destination: &Path, enc_name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let enc = subs::encoding_by_name(enc_name);
+    let f = MkvFile::open(path)?;
+    let t = f.tracks.iter().find(|t| t.number == track).ok_or("no such track")?;
+    let cues = subs::load_cues(&f, t, enc)?;
+    let damaged = cues.iter().filter(|c| c.had_decode_errors).count();
+    if damaged > 0 {
+        eprintln!("warning: {damaged} line(s) have bytes that are invalid in {}; try another encoding", enc.name());
+    }
+    subs::write_export(path, destination, &subs::export(&f, t, &cues, enc)?, false)?;
+    println!("{} line(s) exported", cues.len());
+    Ok(())
+}
+
 fn verify(path: &Path) -> Result<(), mkv::Error> {
     let f = MkvFile::open(path)?;
     let mut with_crc = 0;
@@ -174,6 +188,18 @@ fn main() -> ExitCode {
             }
             Ok(())
         }
+        Some("export") if args.len() == 5 || args.len() == 6 => {
+            let Ok(t) = args[3].parse() else {
+                eprintln!("track must be a number");
+                return ExitCode::from(2);
+            };
+            let enc = args.get(5).map(String::as_str).unwrap_or("UTF-8");
+            if let Err(e) = export(Path::new(&args[2]), t, Path::new(&args[4]), enc) {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+            Ok(())
+        }
         Some("verify") if args.len() == 3 => verify(Path::new(&args[2])),
         Some("set") if args.len() >= 6 => {
             let (Ok(t), Ok(i)) = (args[3].parse(), args[4].parse()) else {
@@ -188,7 +214,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         _ => {
-            eprintln!("usage: mkvsub list <file.mkv>\n       mkvsub dump <file.mkv> <track-number>\n       mkvsub set <file.mkv> <track> <cue#> <text> [encoding] [--allow-rewrite]   (edits IN PLACE)\n       mkvsub delete <file.mkv> <track> <cue#> [--compact] [--allow-rewrite]   (default: space becomes a Void)\n       mkvsub add <file.mkv> <track> <start> <end> <text> [--allow-rewrite]\n       mkvsub verify <file.mkv>   (cluster CRC check)");
+            eprintln!("usage: mkvsub list <file.mkv>\n       mkvsub dump <file.mkv> <track-number>\n       mkvsub set <file.mkv> <track> <cue#> <text> [encoding] [--allow-rewrite]   (edits IN PLACE)\n       mkvsub delete <file.mkv> <track> <cue#> [--compact] [--allow-rewrite]   (default: space becomes a Void)\n       mkvsub add <file.mkv> <track> <start> <end> <text> [--allow-rewrite]\n       mkvsub export <file.mkv> <track> <output.srt|ass|ssa|vtt> [encoding]\n       mkvsub verify <file.mkv>   (cluster CRC check)");
             return ExitCode::from(2);
         }
     };

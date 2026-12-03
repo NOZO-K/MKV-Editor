@@ -264,3 +264,54 @@ fn window_cannot_close_while_saving() {
     wait_saved(&mut h);
     assert_eq!(texts(&path)[0], "Short");
 }
+
+#[test]
+fn compressed_subtitle_tracks_are_refused() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/zlib.mkv");
+    let mut app = App::default();
+    app.request_open(&path);
+    assert!(app.loaded.is_none());
+    assert!(app.status.is_some_and(|(error, m)| error && m.contains("compressed")));
+    let f = MkvFile::open(&path).unwrap();
+    assert!(subs::editable_tracks(&f).is_empty());
+    let track = f.tracks.iter().find(|t| t.number == SRT).unwrap();
+    assert!(matches!(subs::load_cues(&f, track, subs::encoding_by_name("UTF-8")), Err(subs::Error::Encoded(SRT))));
+}
+
+#[test]
+fn export_includes_unsaved_edits_and_leaves_the_video_alone() {
+    let path = fixture("export");
+    let before = std::fs::read(&path).unwrap();
+    let mut h = harness(&path);
+    assert_eq!(h.state().export_name(), Some(("export.track3.srt".into(), "srt")));
+    h.get_by_label("📤 Export…");
+    set_text(&mut h, 0, "Changed");
+    let out = path.with_extension("srt");
+    h.state_mut().export_to(&out);
+    let srt = std::fs::read_to_string(&out).unwrap();
+    assert!(srt.starts_with("1\n00:00:"), "{srt}");
+    assert!(srt.contains("\nChanged\n\n2\n") && srt.contains("Second line éàç"), "{srt}");
+    assert!(h.state().dirty(), "exporting is not saving");
+
+    h.state_mut().export_to(&path);
+    assert!(h.state().status.as_ref().is_some_and(|s| s.0), "the video must not be overwritten");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn ass_export_keeps_the_header_and_never_overwrites_without_permission() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/sample.mkv");
+    let f = MkvFile::open(&source).unwrap();
+    let track = f.tracks.iter().find(|t| t.number == 4).unwrap();
+    let enc = subs::encoding_by_name("UTF-8");
+    let cues = subs::load_cues(&f, track, enc).unwrap();
+    let ass = subs::export(&f, track, &cues, enc).unwrap();
+    assert!(ass.starts_with("[Script Info]"), "{ass}");
+    assert!(ass.contains("Style: Default,Arial,20"), "{ass}");
+    assert!(ass.contains("Dialogue: 0,0:00:00.50,0:00:01.50,Default,,0,0,0,,Hello ASS\n"), "{ass}");
+
+    let out = fixture("export-ass").with_extension("ass");
+    std::fs::write(&out, "keep me").unwrap();
+    assert!(subs::write_export(&source, &out, &ass, false).is_err());
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "keep me");
+}

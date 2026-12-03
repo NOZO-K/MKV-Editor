@@ -1,5 +1,5 @@
 use crate::{block::parse_block, ids};
-use ebml::{children, read_uint, Header};
+use ebml::{children, read_header, read_uint, Header, Size};
 use memmap2::Mmap;
 use std::{fs::File, path::Path};
 use thiserror::Error;
@@ -31,6 +31,9 @@ pub struct Track {
     pub codec_id: String,
     pub language: Option<String>,
     pub name: Option<String>,
+    /// The frame data is compressed or encrypted (ContentEncodings): the bytes stored in the
+    /// blocks are not the text itself.
+    pub content_encoded: bool,
     /// Absolute location of CodecPrivate payload (offset, len), e.g. the ASS header.
     pub codec_private: Option<(u64, u64)>,
 }
@@ -107,8 +110,13 @@ impl MkvFile {
         let mut clusters = Vec::new();
         let mut top_level = Vec::new();
         let mut timestamp_scale = 1_000_000u64;
-        for h in children(buf, segment.data_offset(), segment.end) {
-            let h = h?;
+        let mut pos = segment.data_offset();
+        while pos < segment.end {
+            let mut h = read_header(buf, pos, segment.end)?;
+            if h.id == ids::CLUSTERS && h.size == Size::Unknown {
+                h.end = unknown_cluster_end(buf, &h)?;
+            }
+            pos = h.end;
             match h.id {
                 ids::INFO => {
                     if let Some(c) = children(buf, h.data_offset(), h.end)
@@ -191,6 +199,29 @@ impl MkvFile {
     }
 }
 
+/// A Cluster of unknown size (live recordings) stops where the next Segment-level element starts.
+fn unknown_cluster_end(buf: &[u8], cluster: &Header) -> Result<u64, Error> {
+    const SEGMENT_LEVEL: [u32; 8] = [
+        ids::CLUSTERS,
+        ids::CUES,
+        ids::TAGS,
+        ids::SEEK_HEAD,
+        ids::INFO,
+        ids::TRACKS,
+        ids::CHAPTERS,
+        ids::ATTACHMENTS,
+    ];
+    let mut pos = cluster.data_offset();
+    while pos < cluster.end {
+        let child = read_header(buf, pos, cluster.end)?;
+        if SEGMENT_LEVEL.contains(&child.id) {
+            break;
+        }
+        pos = child.end;
+    }
+    Ok(pos)
+}
+
 fn make_block(
     buf: &[u8],
     cluster: &ClusterInfo,
@@ -232,6 +263,7 @@ fn parse_tracks(buf: &[u8], tracks: &Header) -> Result<Vec<Track>, Error> {
             codec_id: String::new(),
             language: None,
             name: None,
+            content_encoded: false,
             codec_private: None,
         };
         for f in children(buf, entry.data_offset(), entry.end) {
@@ -251,6 +283,7 @@ fn parse_tracks(buf: &[u8], tracks: &Header) -> Result<Vec<Track>, Error> {
                 ids::CODEC_ID => t.codec_id = text(),
                 ids::LANGUAGE => t.language = Some(text()),
                 ids::NAME => t.name = Some(text()),
+                ids::CONTENT_ENCODINGS => t.content_encoded = true,
                 ids::CODEC_PRIVATE => t.codec_private = Some((f.data_offset(), f.data_len())),
                 _ => {}
             }

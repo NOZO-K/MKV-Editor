@@ -1,5 +1,9 @@
 //! Subtitle model: decoding/encoding with a user-selected character encoding, cue list, pending edits.
 
+mod export;
+
+pub use export::{export, export_extension, write_export};
+
 use chardetng::EncodingDetector;
 use encoding_rs::Encoding;
 use mkv::{MkvFile, SubtitleBlock, Track, TrackKind};
@@ -13,6 +17,8 @@ pub enum Error {
     Unmappable { index: usize, ch: char, encoding: &'static str },
     #[error("track {0} is not an editable text subtitle track")]
     NotText(u64),
+    #[error("track {0} is compressed or encrypted, which is not supported for editing")]
+    Encoded(u64),
     #[error("the end time must be after the start time")]
     BadTimes,
     #[error("the text is empty")]
@@ -103,12 +109,30 @@ impl Cue {
     }
 }
 
+/// The kind of text `track` holds, or why it cannot be edited.
+fn editable_kind(track: &Track) -> Result<TextKind, Error> {
+    let kind = text_kind(&track.codec_id).ok_or(Error::NotText(track.number))?;
+    if track.content_encoded {
+        return Err(Error::Encoded(track.number));
+    }
+    Ok(kind)
+}
+
 pub fn editable_tracks(file: &MkvFile) -> Vec<&Track> {
-    file.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle && text_kind(&t.codec_id).is_some()).collect()
+    file.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle && editable_kind(t).is_ok()).collect()
+}
+
+/// Number of text subtitle tracks left out of `editable_tracks` because they are compressed
+/// or encrypted.
+pub fn encoded_text_tracks(file: &MkvFile) -> usize {
+    file.tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Subtitle && matches!(editable_kind(t), Err(Error::Encoded(_))))
+        .count()
 }
 
 pub fn load_cues(file: &MkvFile, track: &Track, enc: &'static Encoding) -> Result<Vec<Cue>, Error> {
-    let kind = text_kind(&track.codec_id).ok_or(Error::NotText(track.number))?;
+    let kind = editable_kind(track)?;
     let mut blocks = file.subtitle_blocks(track.number)?;
     blocks.sort_by_key(|b| b.timestamp);
     let buf = file.bytes();
@@ -167,7 +191,7 @@ pub fn new_line(
     text: &str,
     enc: &'static Encoding,
 ) -> Result<edit::Insert, Error> {
-    let kind = text_kind(&track.codec_id).ok_or(Error::NotText(track.number))?;
+    let kind = editable_kind(track)?;
     if start_ms < 0 || end_ms <= start_ms {
         return Err(Error::BadTimes);
     }
@@ -234,7 +258,7 @@ pub fn parse_time(s: &str) -> Option<i64> {
 
 /// Best-guess encoding of the subtitle text bytes of a track.
 pub fn detect_encoding(file: &MkvFile, track: &Track) -> Result<&'static Encoding, Error> {
-    let kind = text_kind(&track.codec_id).ok_or(Error::NotText(track.number))?;
+    let kind = editable_kind(track)?;
     let buf = file.bytes();
     let mut det = EncodingDetector::new();
     for b in file.subtitle_blocks(track.number)? {

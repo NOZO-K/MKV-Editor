@@ -1,53 +1,237 @@
 # MKV Subtitle Editor
 
-Edits the text subtitles (SRT / ASS / WebVTT) of an .mkv **directly inside the file**, without remuxing.
+Edit the **text subtitles** of an `.mkv` file **directly inside the file**, without remuxing.
+A multi-GB video does not have to be copied: only the few bytes of the edited lines are written.
 
-## Running
-    cargo run -p mkv-editor --release              # then drag and drop an .mkv
-    cargo run -p mkv-editor --release -- movie.mkv # or open it directly
+| | |
+|---|---|
+| **Formats** | SRT · ASS / SSA · WebVTT |
+| **Interfaces** | Desktop app (drag & drop) · `mkvsub` command-line tool |
+| **Language** | Rust (egui / eframe for the window) |
+| **Safety** | Every write is journaled and can be rolled back after a crash |
 
-## CLI (debugging / scripts)
-    cargo run -p mkvsub -- list   movie.mkv
-    cargo run -p mkvsub -- dump   movie.mkv <track>
-    cargo run -p mkvsub -- set    movie.mkv <track> <cue#> "text" [encoding] [--allow-rewrite]
-    cargo run -p mkvsub -- delete movie.mkv <track> <cue#> [--compact] [--allow-rewrite]
-    cargo run -p mkvsub -- add    movie.mkv <track> <start> <end> "text" [--allow-rewrite]
-    cargo run -p mkvsub -- verify movie.mkv        # CRC-32 + SeekHead/Cues consistency
+---
+
+## Contents
+
+1. [Installation](#installation)
+2. [Quick start](#quick-start)
+3. [Features](#features)
+4. [Keyboard shortcuts](#keyboard-shortcuts)
+5. [Command-line tool](#command-line-tool-mkvsub)
+6. [How it works](#how-it-works)
+7. [Supported files](#supported-files)
+8. [Project structure](#project-structure)
+9. [Tests](#tests)
+
+---
+
+## Installation
+
+Install the `mkv-editor` command (once, and again after each update):
+
+```bash
+cargo install --path app --locked
+```
+
+> The repository root is a Cargo *workspace*: `cargo install --path .` does not work,
+> the path must point to `app`.
+
+Without installing, you can also run it from the repository:
+
+```bash
+cargo run -p mkv-editor --release # then drag and drop a .mkv file
+cargo run -p mkv-editor --release -- movie.mkv # or open it directly
+```
+
+---
+
+## Quick start
+
+```mermaid
+flowchart LR
+    A[Open an .mkv<br/>drag & drop or Ctrl/⌘+O] --> B[Pick the subtitle track<br/>and the encoding]
+    B --> C[Edit, add,<br/>delete lines]
+    C --> D[Save<br/>Ctrl/⌘+S]
+    D --> E[(The .mkv is<br/>patched in place)]
+```
+
+1. Launch `mkv-editor` and drop a `.mkv` file into the window (any other file type is rejected).
+2. Choose the subtitle track and, if the text looks wrong, the encoding (UTF-8 by default).
+3. Edit lines directly in the table. Modified lines stay **pending** until you save
+   (the track and encoding are locked meanwhile).
+4. Press **Ctrl+S** (**⌘S** on macOS): changes are written into the file.
+
+---
+
+## Features
+
+| Action | How | Written when |
+|---|---|---|
+| ✏️ Edit a line | Click its text in the table | On save (Ctrl/⌘+S) |
+| 🔍 Search / replace | Ctrl/⌘+F → filter, case matching, **Replace all** | On save (Ctrl/⌘+S) |
+| ➕ Add a line | **➕ Add line** → start, end (`h:mm:ss.mmm`), text | Immediately, on confirm |
+| 🗑 Delete lines | Tick the lines → **🗑 Delete (N)** | Immediately, on confirm |
+| 📤 Export | **📤 Export…** → `.srt` / `.ass` / `.ssa` / `.vtt` | Separate file, the .mkv is untouched |
+
+### ✏️ Editing and 🔍 search
+- *Replace all* applies to every matching line, **ASS tags included**.
+- Replacements and edits stay pending until you save.
+
+### ➕ Adding a line
+- The line goes into the Cluster that covers its start time.
+- In ASS, it takes the style of the previous line.
+- Free reserved space in that Cluster is reused if it is big enough. In practice a line fits if it
+  is no longer than one deleted at the same place. Otherwise the end of the file must be shifted
+  ([see below](#how-it-works)), which you have to allow.
+- No new Cues (index) entry is created.
+- A start time more than about 32 s past the end of the video is rejected.
+
+### 🗑 Deleting lines
+- **Shift+click** ticks a range; **Select all** applies to the lines currently shown.
+- The freed space (about 50 bytes per line) is **kept in reserve**: the file size does not change
+  and nothing is shifted. Index (Cues) entries pointing at these lines are neutralized.
+- To reclaim that space instead, use the CLI: `mkvsub delete … --compact`.
+
+### 📤 Exporting
+- The shown track is saved as a **UTF-8** file in its own format.
+- Lines are exported as shown, **unsaved changes included**. To keep the original, export before editing.
+- Check the encoding first: text is decoded with the selected encoding.
+
+| Kept | Not exported |
+|---|---|
+| Timings, text, ASS/SSA header and styles, WebVTT header | WebVTT cue identifiers and positioning settings |
+| | Fonts attached to the .mkv |
+
+---
+
+## Keyboard shortcuts
+
+| Action | macOS | Linux / Windows |
+|---|---|---|
+| Open a file | **⌘O** | **Ctrl+O** |
+| Save | **⌘S** | **Ctrl+S** |
+| Search / replace | **⌘F** | **Ctrl+F** |
+| Close the search bar or a dialog | **Esc** | **Esc** |
+| Quit (asks for confirmation if changes are pending) | **⌘Q** | **Ctrl+Q** |
+| Tick a range of lines | **Shift+click** | **Shift+click** |
+
+The button tooltips show the shortcut for the current system.
+
+**Closing the window**
+- With pending changes, closing the window or quitting with the shortcut asks for confirmation.
+- macOS only: the default menu is disabled so that ⌘Q goes through this confirmation; quitting
+  from the Dock is not intercepted.
+- While a write is running (in the background, with a progress bar when the end of the file is
+  rewritten), the window cannot be closed.
+
+---
+
+## Command-line tool (`mkvsub`)
+
+Useful for scripts and debugging. Run with `cargo run -p mkvsub -- <command> …`.
+
+| Command | Arguments | What it does |
+|---|---|---|
+| `list` | `movie.mkv` | Shows the file layout (top-level elements) and its tracks |
+| `dump` | `movie.mkv <track>` | Prints the lines of a track |
+| `set` | `movie.mkv <track> <line#> "text" [encoding] [--allow-rewrite]` | Edits a line **in place** |
+| `delete` | `movie.mkv <track> <line#> [--compact] [--allow-rewrite]` | Deletes a line (space kept in reserve unless `--compact`) |
+| `add` | `movie.mkv <track> <start> <end> "text" [--allow-rewrite]` | Adds a line |
+| `export` | `movie.mkv <track> output.srt [encoding]` | Exports a track (**never overwrites** an existing file) |
+| `verify` | `movie.mkv` | Checks CRC-32 and SeekHead / Cues consistency |
+
+Example:
+
+```bash
+cargo run -p mkvsub -- list movie.mkv # find the track number
+cargo run -p mkvsub -- export movie.mkv 3 subtitles.srt  # export track 3
+```
+
+`--allow-rewrite` allows shifting the end of the file when a change does not fit in place.
+
+---
 
 ## How it works
-Each subtitle block is rewritten where it is; the leftover space is filled with an EBML *Void* element,
-so no parent size and no offset (SeekHead/Cues) changes. A text longer than the available room also stays
-where it is: the end of the file is shifted and the sizes/indexes (Segment, Cluster, SeekHead, Cues, CRC)
-are updated, **only if the option is ticked** (the end of the file is then rewritten, through a temporary file).
-Every write is protected by a journal (`<file>.mkvsub-journal`): the next time the file is opened, an interrupted
-in-place write is rolled back, and an interrupted rewrite that had already been committed is completed.
 
-## Deleting lines
-Tick the checkbox to the left of the lines to delete: the "🗑 Delete (N)" toolbar button becomes active.
-Once confirmed, the lines are deleted; the freed space (about 50 bytes per line) is **always kept in reserve**
-(an EBML Void block: same file size, nothing shifted). The Cues entries that pointed at these lines are
-neutralized. (Compaction is still available from the CLI: `mkvsub delete … --compact`.)
+An `.mkv` is a tree of elements, each written as `[ID][size][data]`. Changing the size of one
+element normally means changing the size of its parents and every position stored after it,
+which is why most tools rewrite (remux) the whole file.
 
-## Adding a line
-"➕ Add line" asks for the start, the end (`h:mm:ss.mmm`) and the text; the line is written as soon as you confirm.
-It is placed in the Cluster that covers its start time. Reserved (Void) space in that Cluster is reused if it is
-large enough and not located too late (in-place write): in practice, this fits a line no longer than one deleted
-at the same place. Otherwise the end of the file is shifted, if you allow it. In ASS, the new line takes the style
-of the previous one. No new Cues entry is created. A start time more than about 32 s past the end of the video
-is rejected.
+The editor avoids this by filling leftover space with an EBML **Void** element (padding that
+players ignore):
 
-## Search and replace
-⌘F opens the bar: line filtering, case matching, and "Replace all" (applied to every matching line,
-ASS tags included). Replacements stay pending until you save.
+```
+Before   │ Block: "Hello world!"                          │
+After    │ Block: "Hi!"         │ Void (padding)          │
+         └──────── same total size: nothing else moves ───┘
+```
 
-## Selection, shortcuts, closing
-- Shift+click ticks a range; "Select all" applies to the lines currently shown.
-- ⌘O open · ⌘S save · ⌘F search · Esc close the search bar or a dialog · ⌘Q quit
-  (Ctrl instead of ⌘ outside macOS).
-- Closing with pending changes asks for confirmation. The default macOS menu is disabled so that ⌘Q goes
-  through this confirmation; quitting from the Dock is not intercepted.
-- Writing happens in the background, with a progress bar when the end of the file is rewritten; the window
-  cannot be closed in the meantime.
+The editor picks the least invasive strategy for each change:
+
+| Situation | Strategy | Cost |
+|---|---|---|
+| New text is **shorter or the same size** | Overwrite the block, fill the rest with a Void | A few bytes |
+| New text is **longer**, reserved space nearby | Reuse that space | A few bytes |
+| New text is **longer**, no space | Shift the end of the file and update sizes and indexes (Segment, Cluster, SeekHead, Cues, CRC). Done through a temporary file, **only if you allow it** | Rewrites the end of the file |
+
+### Crash safety
+
+Every write goes through a journal file, `<file>.mkvsub-journal`. On the next opening:
+
+| Interrupted operation | Result |
+|---|---|
+| In-place write | **Rolled back**: the file returns to its previous state |
+| End-of-file rewrite already committed | **Completed** |
+
+---
+
+## Supported files
+
+| Case | Support |
+|---|---|
+| SRT, ASS/SSA, WebVTT text tracks stored as is | ✅ Edit and export |
+| Clusters / Segments of **unknown size** (live recordings) | ✅ |
+| **Compressed or encrypted** tracks (zlib, header stripping…) | ❌ Not shown, edited or exported |
+| Junk data before the metadata (e.g. `test4.mkv` of the Matroska test suite) | ❌ File rejected |
+| Index position too large for its field, or Clusters with Position/PrevSize | ⚠️ Shifting the end of the file is refused, the file stays untouched. Remuxing once with mkvmerge may help |
+| Non-text subtitles (PGS, VobSub…) | ❌ Not handled |
+
+---
+
+## Project structure
+
+```mermaid
+flowchart TD
+    app["app — <b>mkv-editor</b><br/>window (egui)"]
+    cli["cli — <b>mkvsub</b><br/>command line"]
+    subs["subs<br/>lines, encodings, export"]
+    edit["edit<br/>write planner + journal"]
+    mkv["mkv<br/>tracks, clusters, blocks, CRC, indexes"]
+    ebml["ebml<br/>low-level reader"]
+    app --> subs & edit & mkv
+    cli --> subs & edit & mkv & ebml
+    subs --> edit & mkv
+    edit --> mkv & ebml
+    mkv --> ebml
+```
+
+| Folder | Role |
+|---|---|
+| [`app/`](app/) | Desktop application (`mkv-editor`): drag & drop, table, dialogs, background writes |
+| [`crates/cli/`](crates/cli/) | Command-line tool `mkvsub` |
+| [`crates/subs/`](crates/subs/) | Subtitle lines, decoding / encoding (`encoding_rs`, `chardetng`), export |
+| [`crates/edit/`](crates/edit/) | Turns changes into byte patches, journal and rollback |
+| [`crates/mkv/`](crates/mkv/) | Matroska model: tracks, clusters, blocks, CRC-32, SeekHead / Cues |
+| [`crates/ebml/`](crates/ebml/) | EBML reading: variable-length IDs and sizes, element traversal (memory-mapped) |
+| [`testdata/`](testdata/) | Sample `.mkv` files used by the tests |
+
+---
 
 ## Tests
-    cargo test --workspace    # core + interface driven headlessly (egui_kittest)
+
+```bash
+cargo test --workspace
+```
+
+Covers the core and the interface, driven without a window (`egui_kittest`).
