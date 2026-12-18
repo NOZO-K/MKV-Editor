@@ -35,10 +35,6 @@ jobs:
       - name: Select the stable toolchain
         run: rustup default stable
   
-      - name: Check the version and the changelog
-        if: matrix.os == 'ubuntu-latest'
-        run: scripts/release.sh check
-
       - name: Check the formatting
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all --check

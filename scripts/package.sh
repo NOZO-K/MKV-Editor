@@ -30,7 +30,7 @@ for program in mkv-editor mkvsub; do
     cp "target/${targets[0]}/release/$program$exe" "$stage/"
   fi
 done
-cp LICENSE README.md CHANGELOG.md "$stage/"
+cp LICENSE README.md "$stage/"
 "$(command -v python3 || command -v python)" -I scripts/third_party.py "${targets[0]}" > "$stage/THIRD-PARTY.txt"
 
 cd dist/stage

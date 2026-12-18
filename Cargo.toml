@@ -6,7 +6,8 @@ members = ["crates/ebml", "crates/mkv", "crates/edit", "crates/subs", "crates/cl
 edition = "2021"
 # The oldest Rust that builds the whole project (the interface libraries require it).
 rust-version = "1.96"
-version = "0.1.1"
+# A placeholder: the version of a release is its tag (see .github/workflows/release.yml).
+version = "0.0.0-dev"
 license = "GPL-3.0-only"
 
 # Shared by every crate. CI turns warnings into errors.
