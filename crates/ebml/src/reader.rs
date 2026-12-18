@@ -25,7 +25,9 @@ impl Header {
 
 /// Reads the element header at `pos`, bounded by `parent_end`.
 pub fn read_header(buf: &[u8], pos: u64, parent_end: u64) -> Result<Header, VintError> {
-    let slice = &buf[pos as usize..parent_end.min(buf.len() as u64) as usize];
+    // `pos` may come from an index entry of a damaged file: out of range is an error.
+    let limit = parent_end.min(buf.len() as u64) as usize;
+    let slice = buf.get(pos as usize..limit).ok_or(VintError::Eof)?;
     let (id, id_len) = read_id(slice)?;
     let (size, size_len) = read_size(&slice[id_len..])?;
     let header_len = id_len + size_len;

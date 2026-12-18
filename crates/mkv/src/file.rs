@@ -239,7 +239,7 @@ fn make_block(
     let text_offset = block.data_offset() + info.data_start as u64;
     Some(SubtitleBlock {
         track,
-        timestamp: cluster.timestamp as i64 + info.rel_timecode as i64,
+        timestamp: (cluster.timestamp as i64).saturating_add(info.rel_timecode as i64),
         duration,
         container,
         block,

@@ -227,7 +227,7 @@ fn place_insert(file: &MkvFile, ins: &Insert, taken: &[Op]) -> Result<(mkv::Clus
         .or_else(|| file.clusters.iter().min_by_key(|c| c.timestamp))
         .copied()
         .ok_or_else(no_cluster)?;
-    let rel = i16::try_from(ins.timestamp - cluster.timestamp as i64).map_err(|_| no_cluster())?;
+    let rel = i16::try_from(ins.timestamp.saturating_sub(cluster.timestamp as i64)).map_err(|_| no_cluster())?;
     let group = new_block_group(ins, rel)?;
     let tolerance = (LATE_TOLERANCE_NS / file.timestamp_scale.max(1)) as i64;
 
@@ -256,7 +256,7 @@ fn place_insert(file: &MkvFile, ins: &Insert, taken: &[Op]) -> Result<(mkv::Clus
             continue;
         }
         if let Some((s, e)) = run.take() {
-            if latest <= ins.timestamp + tolerance {
+            if latest <= ins.timestamp.saturating_add(tolerance) {
                 if let Some(slot) = fill(s, e) {
                     return Ok((cluster, slot));
                 }
@@ -270,14 +270,14 @@ fn place_insert(file: &MkvFile, ins: &Insert, taken: &[Op]) -> Result<(mkv::Clus
         let Some(info) = block.and_then(|b| mkv::parse_block(&buf[b.data_offset() as usize..b.end as usize])) else {
             continue;
         };
-        let ts = cluster.timestamp as i64 + info.rel_timecode as i64;
+        let ts = (cluster.timestamp as i64).saturating_add(info.rel_timecode as i64);
         if insert_at.is_none() && ts > ins.timestamp {
             insert_at = Some(el.offset);
         }
         latest = latest.max(ts);
     }
     if let Some((s, e)) = run {
-        if latest <= ins.timestamp + tolerance {
+        if latest <= ins.timestamp.saturating_add(tolerance) {
             if let Some(slot) = fill(s, e) {
                 return Ok((cluster, slot));
             }
@@ -329,7 +329,10 @@ fn cue_voids(file: &MkvFile, deletes: &[SubtitleBlock]) -> Result<Vec<Op>, Error
                 }
                 let target = cl
                     .zip(rel)
-                    .and_then(|(c, r)| read_header(buf, base + c, buf.len() as u64).ok().map(|h| h.data_offset() + r));
+                    .and_then(|(c, r)| {
+                        let h = read_header(buf, base.saturating_add(c), buf.len() as u64).ok()?;
+                        Some(h.data_offset().saturating_add(r))
+                    });
                 if target.is_some_and(hit) {
                     stale.push(tp);
                 }
@@ -466,12 +469,17 @@ pub fn plan_full(
             if cue_void_ops.iter().any(|o| r.value_offset >= o.start && r.value_offset < o.end) {
                 continue; // entry was neutralised above
             }
+            // Entries already pointing nowhere (damaged index) are left as they are.
             let new_val = match r.kind {
-                IndexKind::Seek { .. } | IndexKind::CueCluster => map_pos(&structural, base + r.value) - base,
+                IndexKind::Seek { .. } | IndexKind::CueCluster => {
+                    let Some(target) = base.checked_add(r.value).filter(|&t| t <= orig_len) else { continue };
+                    map_pos(&structural, target).saturating_sub(base)
+                }
                 IndexKind::CueRelative { cluster_pos } => {
-                    let Ok(ch) = read_header(buf, base + cluster_pos, orig_len) else { continue };
+                    let Ok(ch) = read_header(buf, base.saturating_add(cluster_pos), orig_len) else { continue };
                     let data_off = ch.data_offset();
-                    map_pos(&structural, data_off + r.value) - map_pos(&structural, data_off)
+                    let Some(target) = data_off.checked_add(r.value).filter(|&t| t <= orig_len) else { continue };
+                    map_pos(&structural, target).saturating_sub(map_pos(&structural, data_off))
                 }
             };
             if new_val != r.value {

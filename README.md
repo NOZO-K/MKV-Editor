@@ -184,6 +184,9 @@ Every write goes through a journal file, `<file>.mkvsub-journal`. On the next op
 | In-place write | **Rolled back**: the file returns to its previous state |
 | End-of-file rewrite already committed | **Completed** |
 
+The journal carries a CRC-32. A damaged journal, or one left next to a file whose size no longer
+matches, is refused and the file is not modified.
+
 ---
 
 ## Supported files
@@ -238,3 +241,10 @@ Covers the core and the interface, driven without a window (`egui_kittest`).
 
 The [CI workflow](.github/workflows/ci.yml) runs Clippy and the tests on Linux, macOS and Windows
 on every push and pull request.
+
+`crates/subs/tests/robustness.rs` feeds thousands of damaged files to the parser and the writer,
+which must report an error and never crash. For a longer campaign (slow, each write is synced):
+
+```bash
+ROBUSTNESS_ITERS=2500 cargo test -p subs --test robustness
+```
