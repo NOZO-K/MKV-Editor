@@ -71,8 +71,7 @@ jobs:
     strategy:
       matrix:
         include:
-          # The oldest supported Ubuntu, so that the programs run on more distributions.
-          - { system: linux, os: ubuntu-24.04 }
+          - { system: linux, os: ubuntu-latest }
           - { system: macos, os: macos-latest }
           - { system: windows, os: windows-latest }
 

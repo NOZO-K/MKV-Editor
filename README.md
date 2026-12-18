@@ -40,7 +40,7 @@ The programs are not signed with a paid certificate, so the system warns about t
 |---|---|---|
 | macOS (Apple silicon and Intel) | `…-macos-universal.tar.gz` | In the extracted folder: `xattr -d com.apple.quarantine mkv-editor mkvsub` |
 | Windows (x86-64) | `…-windows-x86_64.zip` | **More info** → **Run anyway** |
-| Linux (x86-64, Ubuntu 24.04 or as recent) | `…-linux-x86_64.tar.gz` | No warning |
+| Linux (x86-64, a distribution as recent as the latest Ubuntu) | `…-linux-x86_64.tar.gz` | No warning |
 
 ### From source
 Install the `mkv-editor` command (once, and again after each update):
