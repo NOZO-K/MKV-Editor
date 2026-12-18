@@ -43,6 +43,8 @@ The programs are not signed with a paid certificate, so the system warns about t
 | Linux (x86-64, a distribution as recent as the latest Ubuntu) | `…-linux-x86_64.tar.gz` | No warning |
 
 ### From source
+Requires Rust 1.96 or later (`rustup update stable`).
+
 Install the `mkv-editor` command (once, and again after each update):
 
 ```bash
