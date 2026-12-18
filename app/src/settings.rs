@@ -19,11 +19,13 @@ pub fn language_file() -> Option<PathBuf> {
     Some(config.join("mkv-editor").join("language"))
 }
 
-/// The saved choice, or else the language of the system, or else English.
-pub fn initial_language(file: Option<&Path>) -> Lang {
+/// The saved choice, or else the language of the system, or else English. Only one of the
+/// `offered` languages is returned.
+pub fn initial_language(file: Option<&Path>, offered: &[Lang]) -> Lang {
+    let find = |name: &str| Lang::from_locale(name).filter(|l| offered.contains(l));
     file.and_then(|f| fs::read_to_string(f).ok())
-        .and_then(|code| Lang::from_locale(&code))
-        .or_else(|| sys_locale::get_locales().find_map(|locale| Lang::from_locale(&locale)))
+        .and_then(|code| find(&code))
+        .or_else(|| sys_locale::get_locales().find_map(|locale| find(&locale)))
         .unwrap_or_default()
 }
 

@@ -1,6 +1,7 @@
 //! Application state and actions (file loading, editing, search, saving, closing).
 
 use crate::{
+    fonts::Fonts,
     history::{Change, History},
     i18n::{fill, Lang},
     search, settings, worker,
@@ -204,6 +205,9 @@ struct Pending {
 pub struct App {
     pub loaded: Option<Loaded>,
     pub lang: Lang,
+    /// The languages the selector offers.
+    pub languages: Vec<Lang>,
+    pub fonts: Fonts,
     /// Where the language choice is saved; `None`: it is not kept.
     preferences: Option<PathBuf>,
     pub enc_name: String,
@@ -235,6 +239,8 @@ impl Default for App {
         Self {
             loaded: None,
             lang: Lang::default(),
+            languages: Lang::ALL.to_vec(),
+            fonts: Fonts::default(),
             preferences: None,
             enc_name: "UTF-8".into(),
             enc_manual: false,
@@ -259,9 +265,15 @@ impl App {
         self.status = Some((true, msg.into()));
     }
 
+    /// Uses the fonts of this system, and only offers the languages they can show.
+    pub fn use_fonts(&mut self, fonts: Fonts) {
+        self.languages.retain(|&l| fonts.supports(l));
+        self.fonts = fonts;
+    }
+
     /// Takes the saved language, or the system's, and remembers later choices in `file`.
     pub fn load_preferences(&mut self, file: Option<PathBuf>) {
-        self.lang = settings::initial_language(file.as_deref());
+        self.lang = settings::initial_language(file.as_deref(), &self.languages);
         self.preferences = file;
     }
 

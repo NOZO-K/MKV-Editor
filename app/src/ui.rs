@@ -275,17 +275,22 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
 
 /// Languages are listed under their own name, so that anyone can find theirs.
 fn language_selector(app: &mut App, ui: &mut egui::Ui) {
-    let mut chosen = app.lang;
+    let before = app.lang;
+    let mut chosen = before;
     egui::ComboBox::from_id_salt("language")
+        .height(400.0) // every language at once, without scrolling
         .selected_text(chosen.native_name())
         .show_ui(ui, |ui| {
-            for lang in Lang::ALL {
+            for &lang in &app.languages {
                 ui.selectable_value(&mut chosen, lang, lang.native_name());
             }
         })
         .response
         .on_hover_text(app.lang.language());
-    app.set_language(chosen);
+    if chosen != before {
+        app.set_language(chosen);
+        app.fonts.install(ui.ctx(), chosen);
+    }
 }
 
 fn messages(app: &mut App, ui: &mut egui::Ui) {

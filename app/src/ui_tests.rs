@@ -482,9 +482,11 @@ fn the_toolbar_fits_the_smallest_window_in_every_language() {
     let mut h = harness(&fixture("fit"));
     let [width, height] = ui::MIN_WINDOW;
     h.set_size(egui::vec2(width, height));
+    h.state_mut().fonts = crate::fonts::Fonts::load();
     set_text(&mut h, 0, "changed");
     for lang in Lang::ALL {
         h.state_mut().lang = lang;
+        h.state().fonts.install(&h.ctx, lang);
         h.run_steps(3);
         let delete = fill(lang.delete_n(), &[("n", &0)]);
         let labels = [
