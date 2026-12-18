@@ -485,7 +485,9 @@ fn the_toolbar_fits_the_smallest_window_in_every_language() {
     h.set_size(egui::vec2(width, height));
     h.state_mut().fonts = crate::fonts::Fonts::load();
     set_text(&mut h, 0, "changed");
-    for lang in Lang::ALL {
+    // Not every system has the fonts for Chinese and Japanese: the app does not offer them there.
+    let languages: Vec<Lang> = Lang::ALL.into_iter().filter(|&l| h.state().fonts.supports(l)).collect();
+    for lang in languages {
         h.state_mut().lang = lang;
         h.state().fonts.install(&h.ctx, lang);
         h.run_steps(3);
