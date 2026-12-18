@@ -266,6 +266,7 @@ strings! {
     ],
     status_times: ["⚠ 检查时间", "⚠ Check times", "⚠ Temps à revoir", "⚠ Zeiten prüfen", "⚠ Controlla tempi", "⚠ 時間を確認", "⚠ Ver tempos", "⚠ Revisar tiempos"],
     text_hint: ["字幕文本", "Subtitle text", "Texte du sous-titre", "Untertiteltext", "Testo del sottotitolo", "字幕テキスト", "Texto da legenda", "Texto del subtítulo"],
+    text_line: ["第 {n} 行的文本", "Text of line {n}", "Texte de la ligne {n}", "Text der Zeile {n}", "Testo della riga {n}", "{n} 行目のテキスト", "Texto da linha {n}", "Texto de la línea {n}"],
     text_new: ["新行的文本", "Text of new line", "Texte de la nouvelle ligne", "Text der neuen Zeile", "Testo della nuova riga", "新しい行のテキスト", "Texto da nova linha", "Texto de la línea nueva"],
     tip_bad_bytes: [
         "请选择正确的编码以读取此行。",
@@ -620,6 +621,7 @@ strings! {
         "{n} faixa(s) de legendas compactadas ou criptografadas não são exibidas: não é possível editá-las.",
         "No se muestran {n} pista(s) de subtítulos comprimidas o cifradas: no se pueden editar.",
     ],
+    track: ["字幕轨道", "Subtitle track", "Piste de sous-titres", "Untertitelspur", "Traccia dei sottotitoli", "字幕トラック", "Faixa de legendas", "Pista de subtítulos"],
     track_missing: ["找不到该轨道。", "Track not found.", "Piste introuvable.", "Spur nicht gefunden.", "Traccia non trovata.", "トラックが見つかりません。", "Faixa não encontrada.", "Pista no encontrada."],
     undone: ["已撤销：{what}。", "Undone: {what}.", "Annulé\u{a0}: {what}.", "Rückgängig: {what}.", "Annullato: {what}.", "元に戻しました：{what}。", "Desfeito: {what}.", "Deshecho: {what}."],
     unmappable: [

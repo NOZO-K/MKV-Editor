@@ -8,7 +8,9 @@ license.workspace = true
 mkv = { path = "../crates/mkv" }
 edit = { path = "../crates/edit" }
 subs = { path = "../crates/subs" }
-eframe = "0.35.0"
+eframe = "0.38.1"
+# The icons of the buttons: egui no longer bundles the emoji fonts by default.
+egui = { version = "0.38.1", features = ["monochrome_emoji_fonts"] }
 rfd = "0.18.0"
 sys-locale = "0.3.2"
 
@@ -16,4 +18,4 @@ sys-locale = "0.3.2"
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
 [dev-dependencies]
-egui_kittest = "0.35"
+egui_kittest = "0.38.1"
