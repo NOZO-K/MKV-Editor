@@ -400,3 +400,33 @@ fn preview_announces_a_shift_before_writing() {
     h.get_by_label(&note.text);
     assert_eq!(std::fs::read(&path).unwrap(), before, "a preview writes nothing");
 }
+
+#[test]
+fn buttons_stay_in_place_when_something_changes() {
+    let mut h = harness(&fixture("stable"));
+    let fixed = ["📂 Open…", "↶ Undo", "Revert changes", "💾 Save", "➕ Add line", "📤 Export…"];
+    let places = |h: &Harness<'static, App>| fixed.map(|label| h.get_by_label(label).rect());
+    let before = places(&h);
+    set_text(&mut h, 0, "changed");
+    click(&mut h, "Select line 1");
+    assert_eq!(places(&h), before);
+
+    click(&mut h, "🔍 Search");
+    let replace = h.get_by_label("Replace all").rect();
+    h.state_mut().search.query = "a".into();
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Replace all").rect(), replace);
+}
+
+#[test]
+fn add_dialog_buttons_stay_in_place_while_typing() {
+    let mut h = harness(&fixture("stable-add"));
+    click(&mut h, "➕ Add line");
+    let place = h.get_by_label("Add").rect();
+    for (start, end, text) in [("0:00:20.000", "0:00:21.000", "hello"), ("oops", "0:00:21.000", "hello"), ("0:00:22.000", "0:00:21.000", "")] {
+        let Some(Dialog::AddLine(form)) = &mut h.state_mut().dialog else { panic!("dialog closed") };
+        (form.start, form.end, form.text) = (start.into(), end.into(), text.into());
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Add").rect(), place, "{start} {end} {text:?}");
+    }
+}
