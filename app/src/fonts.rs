@@ -102,7 +102,7 @@ mod tests {
             }
             let ctx = egui::Context::default();
             fonts.install(&ctx, lang);
-            let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
             let font = egui::FontId::proportional(14.0);
             // What is drawn for a character. `has_glyph` is not used: it reports every character of
             // the font that also draws the "missing" box as missing.

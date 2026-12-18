@@ -89,13 +89,13 @@ fn primary(ui: &egui::Ui, label: &str) -> egui::Button<'static> {
 }
 
 /// Gives a widget without visible text a name (screen readers, UI tests).
-fn name(response: &egui::Response, kind: egui::WidgetType, label: String) {
+fn name(response: &egui::Response, kind: egui::Role, label: String) {
     response.widget_info(|| egui::WidgetInfo::labeled(kind, true, label.clone()));
 }
 
 fn icon_button(ui: &mut egui::Ui, icon: &str, label: String) -> bool {
     let response = ui.add(egui::Button::new(icon).frame_when_inactive(false)).on_hover_text(&label);
-    name(&response, egui::WidgetType::Button, label);
+    name(&response, egui::Role::Button, label);
     response.clicked()
 }
 
@@ -153,7 +153,7 @@ fn shortcuts(app: &mut App, ctx: &egui::Context) {
     // The search fields keep their own text undo.
     let in_search_field = ctx
         .memory(|m| m.focused())
-        .is_some_and(|id| id == egui::Id::new(FIND_ID) || id == egui::Id::new(REPLACE_ID));
+        .is_some_and(|id| id == egui::Id::unique(FIND_ID) || id == egui::Id::unique(REPLACE_ID));
     let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
     if pressed(Modifiers::COMMAND, Key::Q) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -193,7 +193,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     app.poll_save(&ctx);
     app.handle_close_request(&ctx);
     shortcuts(app, &ctx);
-    if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
+    if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).next()) {
         app.request_open(&path);
     }
     let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -388,7 +388,7 @@ fn file_row(app: &mut App, ui: &mut egui::Ui) {
         ui.separator();
         let label = l.tracks.iter().find(|t| t.0 == l.track).map(|t| t.1.clone()).unwrap_or_default();
         ui.add_enabled_ui(!dirty, |ui| {
-            egui::ComboBox::from_id_salt("track")
+            let track_list = egui::ComboBox::from_id_salt("track")
                 .selected_text(label)
                 .show_ui(ui, |ui| {
                     for (n, track_name) in &l.tracks {
@@ -399,7 +399,8 @@ fn file_row(app: &mut App, ui: &mut egui::Ui) {
                 })
                 .response
                 .on_disabled_hover_text(lang.locked());
-            ui.label(lang.encoding());
+            name(&track_list, egui::Role::ComboBox, lang.track().into());
+            let encoding_label = ui.label(lang.encoding());
             egui::ComboBox::from_id_salt("enc")
                 .selected_text(app.enc_name.clone())
                 .show_ui(ui, |ui| {
@@ -410,7 +411,8 @@ fn file_row(app: &mut App, ui: &mut egui::Ui) {
                     }
                 })
                 .response
-                .on_disabled_hover_text(lang.locked());
+                .on_disabled_hover_text(lang.locked())
+                .labelled_by(encoding_label.id);
         });
         if dirty {
             ui.weak(lang.locked());
@@ -438,11 +440,11 @@ fn search_bar(app: &mut App, ui: &mut egui::Ui) {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         let field = egui::TextEdit::singleline(&mut app.search.query)
-            .id(egui::Id::new(FIND_ID))
+            .id(egui::Id::unique(FIND_ID))
             .hint_text(lang.find())
             .desired_width(160.0);
         let response = ui.add(field);
-        name(&response, egui::WidgetType::TextEdit, lang.find().into());
+        name(&response, egui::Role::TextInput, lang.find().into());
         if std::mem::take(&mut app.search.focus) {
             response.request_focus();
         }
@@ -451,10 +453,10 @@ fn search_bar(app: &mut App, ui: &mut egui::Ui) {
         changed |= ui.checkbox(&mut app.search.filter, lang.only_matching()).changed();
         ui.separator();
         let field = egui::TextEdit::singleline(&mut app.search.replacement)
-            .id(egui::Id::new(REPLACE_ID))
+            .id(egui::Id::unique(REPLACE_ID))
             .hint_text(lang.replace_with())
             .desired_width(160.0);
-        name(&ui.add(field), egui::WidgetType::TextEdit, lang.replace_with().into());
+        name(&ui.add(field), egui::Role::TextInput, lang.replace_with().into());
         if ui.add_enabled(hits > 0, egui::Button::new(lang.replace_all())).clicked() {
             app.replace_all();
         }
@@ -499,7 +501,7 @@ fn list_header(app: &mut App, ui: &mut egui::Ui) {
             let mut all = shown > 0 && ticked == shown;
             let checkbox = egui::Checkbox::without_text(&mut all).indeterminate(ticked > 0 && ticked < shown);
             let response = ui.add_enabled(shown > 0, checkbox);
-            name(&response, egui::WidgetType::Checkbox, lang.select_all().into());
+            name(&response, egui::Role::CheckBox, lang.select_all().into());
             if response.clicked() {
                 select = Some(all);
             }
@@ -650,7 +652,7 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
 
     cell(ui, CHECK_W, ROW_H, centered(), |ui| {
         let response = ui.add_enabled(!deleted, egui::Checkbox::without_text(&mut ticked));
-        name(&response, egui::WidgetType::Checkbox, line(lang.select_line()));
+        name(&response, egui::Role::CheckBox, line(lang.select_line()));
         if response.clicked() {
             cx.actions.push(Action::Tick(i, ticked, ui.input(|input| input.modifiers.shift)));
         }
@@ -686,7 +688,9 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
         }
         let before = cue.text.clone();
         let edit = egui::TextEdit::multiline(&mut cue.text).id_salt(("cue", i)).desired_rows(2).desired_width(cx.text_width);
-        if text_field(ui, cx, Row::Cue(i), edit).changed() {
+        let response = text_field(ui, cx, Row::Cue(i), edit);
+        name(&response, egui::Role::TextInput, line(lang.text_line()));
+        if response.changed() {
             cx.typed = Some(Change::Text { cue: i, before, after: cue.text.clone() });
         }
     });
@@ -752,7 +756,7 @@ fn time_fields(ui: &mut egui::Ui, salt: impl egui::AsIdSalt + Copy, times: &mut 
             if !valid {
                 field = field.text_color(danger);
             }
-            name(&ui.add(field), egui::WidgetType::TextEdit, label);
+            name(&ui.add(field), egui::Role::TextInput, label);
         }
     });
 }
@@ -778,7 +782,7 @@ fn draft_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, id: u64) ->
             .desired_rows(2)
             .desired_width(cx.text_width);
         let response = text_field(ui, cx, row, edit);
-        name(&response, egui::WidgetType::TextEdit, lang.text_new().into());
+        name(&response, egui::Role::TextInput, lang.text_new().into());
     });
     let status: Status = Some(if draft.times().is_some() {
         (lang.status_new().into(), c.added, None)
@@ -808,7 +812,7 @@ fn escape(ctx: &egui::Context) -> bool {
 }
 
 fn progress_dialog(app: &App, ctx: &egui::Context) {
-    egui::Modal::new(egui::Id::new("saving")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique("saving")).show(ctx, |ui| {
         ui.set_width(360.0);
         ui.heading(app.lang.writing());
         ui.add_space(8.0);
@@ -830,7 +834,7 @@ fn progress_dialog(app: &App, ctx: &egui::Context) {
 fn rewrite_dialog(app: &mut App, ctx: &egui::Context, effect: String) {
     let lang = app.lang;
     let mut decision = None;
-    egui::Modal::new(egui::Id::new("confirm_rewrite")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique("confirm_rewrite")).show(ctx, |ui| {
         ui.set_width(440.0);
         ui.heading(lang.rewrite_title());
         ui.add_space(8.0);
@@ -861,7 +865,7 @@ fn quit_dialog(app: &mut App, ctx: &egui::Context) {
     let lang = app.lang;
     let (edited, added, deleted) = app.loaded.as_ref().map_or((0, 0, 0), Loaded::counts);
     let mut open = true;
-    egui::Modal::new(egui::Id::new("confirm_quit")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique("confirm_quit")).show(ctx, |ui| {
         ui.set_width(440.0);
         ui.heading(lang.quit_title());
         ui.add_space(8.0);

@@ -310,7 +310,8 @@ fn window_cannot_close_while_saving() {
     let ctx = egui::Context::default();
     let mut input = egui::RawInput::default();
     input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
-    let out = ctx.run_ui(input, |ui| h.state_mut().handle_close_request(ui.ctx()));
+    let mut out = ctx.run_ui(input, |ui| h.state_mut().handle_close_request(ui.ctx()));
+    out.textures_delta.clear();
     assert!(out.viewport_output[&egui::ViewportId::ROOT]
         .commands
         .iter()
@@ -484,7 +485,9 @@ fn the_toolbar_fits_the_smallest_window_in_every_language() {
     h.set_size(egui::vec2(width, height));
     h.state_mut().fonts = crate::fonts::Fonts::load();
     set_text(&mut h, 0, "changed");
-    for lang in Lang::ALL {
+    // Not every system has the fonts for Chinese and Japanese: the app does not offer them there.
+    let languages: Vec<Lang> = Lang::ALL.into_iter().filter(|&l| h.state().fonts.supports(l)).collect();
+    for lang in languages {
         h.state_mut().lang = lang;
         h.state().fonts.install(&h.ctx, lang);
         h.run_steps(3);
@@ -509,6 +512,8 @@ fn the_language_is_chosen_in_the_window_and_remembered() {
     let choice = path.with_extension("lang");
     std::fs::write(&choice, "en").unwrap();
     let mut h = harness(&path);
+    // No system fonts here: only the languages egui's own fonts can draw are listed.
+    h.state_mut().use_fonts(Default::default());
     h.state_mut().load_preferences(Some(choice.clone()));
     h.run_steps(3);
     h.get_by_value("English").click();
