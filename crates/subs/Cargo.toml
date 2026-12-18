@@ -8,7 +8,7 @@ license.workspace = true
 mkv = { path = "../mkv" }
 edit = { path = "../edit" }
 encoding_rs = "0.8"
-chardetng = "0.1"
+chardetng = "1.0"
 thiserror = "2"
 
 [dev-dependencies]

@@ -4,7 +4,7 @@ mod export;
 
 pub use export::{export, export_extension, export_lines, write_export, ExportLine};
 
-use chardetng::EncodingDetector;
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 pub use encoding_rs::Encoding;
 use mkv::{MkvFile, SubtitleBlock, Track, TrackKind};
 use thiserror::Error;
@@ -295,13 +295,13 @@ pub fn parse_time(s: &str) -> Option<i64> {
 pub fn detect_encoding(file: &MkvFile, track: &Track) -> Result<&'static Encoding, Error> {
     let kind = editable_kind(track)?;
     let buf = file.bytes();
-    let mut det = EncodingDetector::new();
+    let mut det = EncodingDetector::new(Iso2022JpDetection::Allow);
     for b in file.subtitle_blocks(track.number)? {
         let data = &buf[b.text_offset as usize..(b.text_offset + b.text_len) as usize];
         det.feed(&data[prefix_len(kind, data)..], false);
     }
     det.feed(b"", true);
-    Ok(det.guess(None, true))
+    Ok(det.guess(None, Utf8Detection::Allow))
 }
 
 /// The encoding to open a track with: UTF-8, as the Matroska format requires, unless the bytes
