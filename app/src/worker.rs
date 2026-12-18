@@ -1,5 +1,6 @@
 //! Saving on a background thread, so that rewriting a large file never freezes the window.
 
+use crate::i18n::{fill, Lang};
 use eframe::egui;
 use edit::human_size as human;
 use mkv::MkvFile;
@@ -27,11 +28,19 @@ pub struct Request {
     pub file: MkvFile,
     pub track: u64,
     pub cues: Vec<Cue>,
-    /// `delete[i]`: remove `cues[i]` (its space stays reserved).
+    /// `delete[i]`: remove `cues[i]`.
     pub delete: Vec<bool>,
-    pub new_line: Option<NewLine>,
+    pub new_lines: Vec<NewLine>,
     pub encoding: &'static str,
     pub allow_rewrite: bool,
+    pub lang: Lang,
+}
+
+/// The pending changes of a track.
+pub struct Changes<'a> {
+    pub cues: &'a [Cue],
+    pub delete: &'a [bool],
+    pub new_lines: &'a [NewLine],
 }
 
 pub enum Outcome {
@@ -84,63 +93,60 @@ pub fn spawn(request: Request, ctx: egui::Context) -> Job {
 }
 
 /// Computes what writing these changes would do; nothing is written.
-/// `delete` may be empty when no line is to be removed.
 pub fn plan(
     file: &MkvFile,
     track: u64,
-    cues: &[Cue],
-    delete: &[bool],
-    new_line: Option<&NewLine>,
+    changes: &Changes,
     encoding: &str,
     allow_rewrite: bool,
+    lang: Lang,
 ) -> Result<edit::Plan, String> {
     let enc = subs::encoding_by_name(encoding);
     let mut kept = Vec::new();
     let mut deletes = Vec::new();
-    for (i, cue) in cues.iter().enumerate() {
-        if delete.get(i) == Some(&true) {
+    for (i, cue) in changes.cues.iter().enumerate() {
+        if changes.delete.get(i) == Some(&true) {
             deletes.push(cue.block);
         } else {
             kept.push(cue.clone());
         }
     }
     let describe = |e: subs::Error| match e {
-        subs::Error::Unmappable { index: 0, ch, encoding } => format!("'{ch}' cannot be written in {encoding}."),
-        subs::Error::Unmappable { index, ch, encoding } => format!("Line {index}: '{ch}' cannot be written in {encoding}."),
-        subs::Error::BadTimes => "The end must be after the start.".into(),
-        subs::Error::EmptyText => "The text is empty.".into(),
+        subs::Error::Unmappable { index: 0, ch, encoding } => fill(lang.unmappable_new(), &[("ch", &ch), ("enc", &encoding)]),
+        subs::Error::Unmappable { index, ch, encoding } => {
+            fill(lang.unmappable(), &[("n", &index), ("ch", &ch), ("enc", &encoding)])
+        }
         other => other.to_string(),
     };
     let edits = subs::pending_edits(&kept, enc).map_err(describe)?;
     let mut inserts = Vec::new();
-    if let Some(n) = new_line {
+    if !changes.new_lines.is_empty() {
         let track = file.tracks.iter().find(|t| t.number == track).ok_or("Track not found.")?;
-        let line = subs::new_line(file, track, cues, n.start_ms, n.end_ms, &n.text, enc, &inserts).map_err(describe)?;
-        inserts.push(line);
+        // The lines that stay give the style; a number freed by a deletion can be used again.
+        let like: &[Cue] = if kept.is_empty() { changes.cues } else { &kept };
+        for n in changes.new_lines {
+            let line = subs::new_line(file, track, like, n.start_ms, n.end_ms, &n.text, enc, &inserts).map_err(describe)?;
+            inserts.push(line);
+        }
     }
     let opts = edit::Options { allow_rewrite, compact_deletions: false };
     edit::plan_full(file, &edits, &deletes, &inserts, opts).map_err(|e| match e {
-        edit::Error::NoRoom { rewrite_bytes, .. } => format!(
-            "Not enough room at this place in the file. The end of the file has to be shifted (≈ {} to rewrite): \
-             tick \"Allow shifting the end of the file\" to continue.",
-            human(rewrite_bytes)
-        ),
-        edit::Error::NoCluster { .. } => {
-            "This time is too far from the video: no part of the file can hold the line.".into()
-        }
+        edit::Error::NoRoom { rewrite_bytes, .. } => fill(lang.no_room(), &[("size", &human(rewrite_bytes))]),
+        edit::Error::NoCluster { .. } => lang.no_cluster().into(),
         other => other.to_string(),
     })
 }
 
 fn run(request: Request, progress: &Progress, ctx: &egui::Context) -> Outcome {
     let r = &request;
-    let planned = plan(&r.file, r.track, &r.cues, &r.delete, r.new_line.as_ref(), r.encoding, r.allow_rewrite);
-    let plan = match planned {
+    let changes = Changes { cues: &r.cues, delete: &r.delete, new_lines: &r.new_lines };
+    let plan = match plan(&r.file, r.track, &changes, r.encoding, r.allow_rewrite, r.lang) {
         Ok(p) => p,
         Err(message) => return Outcome::Refused { file: Box::new(request.file), message },
     };
-    let deleted = request.delete.iter().filter(|d| **d).count();
-    let added = request.new_line.is_some();
+    let edited = r.cues.iter().enumerate().filter(|(i, c)| c.is_modified() && r.delete.get(*i) != Some(&true)).count();
+    let what = r.lang.changes(edited, r.new_lines.len(), r.delete.iter().filter(|d| **d).count());
+    let lang = r.lang;
     let path = request.path.clone();
     drop(request); // release the memory mapping before writing (required on Windows)
 
@@ -152,27 +158,20 @@ fn run(request: Request, progress: &Progress, ctx: &egui::Context) -> Outcome {
     if let Err(e) = result {
         return Outcome::Failed(e.to_string());
     }
-
-    let mut message = String::new();
-    if deleted > 0 {
-        message += &format!("{deleted} line(s) deleted, freed space kept in reserve. ");
-    }
-    if added {
-        message += "Line added. ";
-    }
-    message += &match plan.level {
-        edit::Level::None => "Nothing to save.".to_string(),
-        edit::Level::InPlace => format!(
-            "Saved in place: {} of {} bytes changed (file not remuxed, size unchanged).",
-            plan.bytes_written(),
-            plan.orig_len
+    Outcome::Saved(match plan.level {
+        edit::Level::None => lang.saved_nothing().to_string(),
+        edit::Level::InPlace => fill(
+            lang.saved_in_place(),
+            &[("what", &what), ("changed", &plan.bytes_written()), ("total", &plan.orig_len)],
         ),
-        edit::Level::Rewrite => format!(
-            "Saved: end of the file shifted ({} rewritten; {} → {}). Indexes and sizes updated.",
-            human(plan.bytes_written()),
-            human(plan.orig_len),
-            human(plan.new_len)
+        edit::Level::Rewrite => fill(
+            lang.saved_rewrite(),
+            &[
+                ("what", &what),
+                ("size", &human(plan.bytes_written())),
+                ("from", &human(plan.orig_len)),
+                ("to", &human(plan.new_len)),
+            ],
         ),
-    };
-    Outcome::Saved(message)
+    })
 }

@@ -2,10 +2,10 @@
 
 mod export;
 
-pub use export::{export, export_extension, write_export};
+pub use export::{export, export_extension, export_lines, write_export, ExportLine};
 
 use chardetng::EncodingDetector;
-use encoding_rs::Encoding;
+pub use encoding_rs::Encoding;
 use mkv::{MkvFile, SubtitleBlock, Track, TrackKind};
 use thiserror::Error;
 

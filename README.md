@@ -59,9 +59,12 @@ flowchart LR
 1. Launch `mkv-editor` and drop a `.mkv` file into the window (any other file type is rejected).
 2. Choose the subtitle track. The encoding is detected (UTF-8 unless the bytes are not valid UTF-8);
    if the text looks wrong, pick another one. New and modified lines are written in that encoding.
-3. Edit lines directly in the table. Modified lines stay **pending** until you save
+3. Edit, add and delete lines directly in the list. Everything stays **pending** until you save
    (the track and encoding are locked meanwhile).
-4. Press **Ctrl+S** (**⌘S** on macOS): changes are written into the file.
+4. Press **Ctrl+S** (**⌘S** on macOS): changes are written into the file. You are asked first only
+   if the end of the file has to be rewritten.
+
+The window opens maximized and follows the system's light or dark theme.
 
 ---
 
@@ -69,45 +72,58 @@ flowchart LR
 
 | Action | How | Written when |
 |---|---|---|
-| ✏️ Edit a line | Click its text in the table | On save (Ctrl/⌘+S) |
-| 🔍 Search / replace | Ctrl/⌘+F → filter, case matching, **Replace all** | On save (Ctrl/⌘+S) |
-| ➕ Add a line | **➕ Add line** → start, end (`h:mm:ss.mmm`), text | Immediately, on confirm |
-| 🗑 Delete lines | Tick the lines → **🗑 Delete (N)** | Immediately, on confirm |
+| ✏️ Edit a line | Click its text and type | On save (Ctrl/⌘+S) |
+| ➕ Add a line | **➕** on a row, **➕ Add line** or Ctrl/⌘+N, then type | On save |
+| 🗑 Delete lines | **🗑** on a row, or tick lines → **🗑 Delete (N)** | On save |
+| 🔍 Search / replace | Ctrl/⌘+F → filter, case matching, **Replace all** | On save |
+| ↺ Undo / redo | **↺ Undo** / **↻ Redo** | Nothing is written |
 | 📤 Export | **📤 Export…** → `.srt` / `.ass` / `.ssa` / `.vtt` | Separate file, the .mkv is untouched |
-| ↶ Undo / redo | **↶ Undo** / **↷ Redo** → pending changes only | Nothing is written |
+
+### Reading the list
+Each pending change is marked by a colored bar **and** a word in the *Status* column:
+
+| Status | Meaning |
+|---|---|
+| • Edited | The new text fits where the old one was |
+| ⚠ Longer | The end of the file will have to be shifted |
+| + New | A line that is not in the file yet |
+| × Deleted | Struck through, removed on save; **↺** on the row restores it |
 
 ### ✏️ Editing and 🔍 search
 - *Replace all* applies to every matching line, **ASS tags included**.
 - Replacements and edits stay pending until you save.
 
-### ↶ Undo / redo
-- Covers what is **not written yet**: typing, *Replace all* and *Revert changes*.
+### ↺ Undo / redo
+- Covers everything that is **not written yet**: typing, adding, deleting, *Replace all* and
+  *Discard changes*.
 - Keystrokes on one line are undone together, up to a pause of one second.
-- Adding and deleting lines are written immediately and **cannot** be undone.
 - The history is cleared once the file is saved.
 
 ### 👁 Preview before writing
 While changes are pending, the bottom of the window says what saving will do: written in place,
-or end of the file shifted (and how much would be rewritten). The *Add line* dialog does the same.
+or end of the file shifted (and how much would be rewritten). In the second case, saving asks for
+confirmation.
 
 ### ➕ Adding a line
+- A new row appears under the line you were on, with its start and end times filled in; change
+  them if needed (`h:mm:ss.mmm`) and type the text.
 - The line goes into the Cluster that covers its start time.
 - In ASS, it takes the style of the previous line.
-- Free reserved space in that Cluster is reused if it is big enough. In practice a line fits if it
-  is no longer than one deleted at the same place. Otherwise the end of the file must be shifted
-  ([see below](#how-it-works)), which you have to allow.
+- Free reserved space in that Cluster is reused if it is big enough, including the space of lines
+  deleted in the same save. Otherwise the end of the file must be shifted
+  ([see below](#how-it-works)).
 - No new Cues (index) entry is created.
 - A start time more than about 32 s past the end of the video is rejected.
 
 ### 🗑 Deleting lines
-- **Shift+click** ticks a range; **Select all** applies to the lines currently shown.
+- **Shift+click** ticks a range; the header checkbox applies to the lines currently shown.
 - The freed space (about 50 bytes per line) is **kept in reserve**: the file size does not change
   and nothing is shifted. Index (Cues) entries pointing at these lines are neutralized.
 - To reclaim that space instead, use the CLI: `mkvsub delete … --compact`.
 
 ### 📤 Exporting
 - The shown track is saved as a **UTF-8** file in its own format.
-- Lines are exported as shown, **unsaved changes included**. To keep the original, export before editing.
+- Lines are exported as shown, **unsaved changes included** (new lines too, deleted ones left out). To keep the original, export before editing.
 - Check the encoding first: text is decoded with the selected encoding.
 
 | Kept | Not exported |
@@ -123,6 +139,7 @@ or end of the file shifted (and how much would be rewritten). The *Add line* dia
 |---|---|---|
 | Open a file | **⌘O** | **Ctrl+O** |
 | Save | **⌘S** | **Ctrl+S** |
+| Add a line | **⌘N** | **Ctrl+N** |
 | Undo | **⌘Z** | **Ctrl+Z** |
 | Redo | **⌘⇧Z** or **⌘Y** | **Ctrl+Shift+Z** or **Ctrl+Y** |
 | Search / replace | **⌘F** | **Ctrl+F** |
@@ -237,7 +254,7 @@ flowchart TD
 
 | Folder | Role |
 |---|---|
-| [`app/`](app/) | Desktop application (`mkv-editor`): drag & drop, table, dialogs, background writes |
+| [`app/`](app/) | Desktop application (`mkv-editor`): drag & drop, table, dialogs, background writes. All interface texts are in `i18n.rs` |
 | [`crates/cli/`](crates/cli/) | Command-line tool `mkvsub` |
 | [`crates/subs/`](crates/subs/) | Subtitle lines, decoding / encoding (`encoding_rs`, `chardetng`), export |
 | [`crates/edit/`](crates/edit/) | Turns changes into byte patches, journal and rollback |

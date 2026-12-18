@@ -1,15 +1,46 @@
 //! Undo / redo of the changes that are not written to the file yet.
 
-use subs::Cue;
+use crate::app::Draft;
 
 /// Keystrokes on the same line closer than this (seconds) are undone together.
 const TYPING_PAUSE: f64 = 1.0;
 
-/// One line, before and after. `cue` is its index in the track.
-pub struct Change {
-    pub cue: usize,
-    pub before: String,
-    pub after: String,
+/// One change to one line.
+#[derive(Clone)]
+pub enum Change {
+    /// The text of a line of the file (`cue` is its index in the track).
+    Text { cue: usize, before: String, after: String },
+    /// A line of the file marked for deletion, or restored.
+    Deleted { cue: usize, after: bool },
+    /// A new line added (`before` is `None`), edited, or removed (`after` is `None`).
+    Draft { before: Option<Draft>, after: Option<Draft> },
+}
+
+impl Change {
+    fn is_noop(&self) -> bool {
+        match self {
+            Change::Text { before, after, .. } => before == after,
+            Change::Deleted { .. } => false,
+            Change::Draft { before, after } => before == after,
+        }
+    }
+
+    /// Absorbs `next` if it is more typing in the same line.
+    fn merge(&mut self, next: &Change) -> bool {
+        match (self, next) {
+            (Change::Text { cue, after, .. }, Change::Text { cue: other, after: new, .. }) if cue == other => {
+                after.clone_from(new);
+                true
+            }
+            (Change::Draft { before: Some(_), after: Some(a) }, Change::Draft { before: Some(_), after: Some(new) })
+                if a.id == new.id =>
+            {
+                a.clone_from(new);
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 struct Step {
@@ -27,17 +58,16 @@ pub struct History {
 impl History {
     /// Records changes already made to the lines. `typing` is the time of a keystroke.
     pub fn record(&mut self, mut changes: Vec<Change>, typing: Option<f64>) {
-        changes.retain(|c| c.before != c.after);
+        changes.retain(|c| !c.is_noop());
         if changes.is_empty() {
             return;
         }
         self.undone.clear();
         if let (Some(now), [change], Some(last)) = (typing, changes.as_slice(), self.done.last_mut()) {
             let recent = last.typed_at.is_some_and(|t| now - t < TYPING_PAUSE);
-            if recent && last.changes.len() == 1 && last.changes[0].cue == change.cue {
-                last.changes[0].after.clone_from(&change.after);
+            if recent && last.changes.len() == 1 && last.changes[0].merge(change) {
                 last.typed_at = Some(now);
-                if last.changes[0].before == change.after {
+                if last.changes[0].is_noop() {
                     self.done.pop(); // typed back to what it was
                 }
                 return;
@@ -54,29 +84,23 @@ impl History {
         !self.undone.is_empty()
     }
 
-    /// Reverts the last step; returns the lines it touched.
-    pub fn undo(&mut self, cues: &mut [Cue]) -> Option<Vec<usize>> {
+    /// Takes back the last step; returns its changes, to be reverted last first.
+    pub fn undo(&mut self) -> Option<Vec<Change>> {
         let mut step = self.done.pop()?;
         step.typed_at = None;
-        for c in &step.changes {
-            cues[c.cue].text.clone_from(&c.before);
-        }
-        let touched = step.changes.iter().map(|c| c.cue).collect();
+        let changes = step.changes.clone();
         self.undone.push(step);
         if let Some(last) = self.done.last_mut() {
             last.typed_at = None;
         }
-        Some(touched)
+        Some(changes)
     }
 
-    /// Applies again the last undone step; returns the lines it touched.
-    pub fn redo(&mut self, cues: &mut [Cue]) -> Option<Vec<usize>> {
+    /// Returns the changes of the last undone step, to be applied again.
+    pub fn redo(&mut self) -> Option<Vec<Change>> {
         let step = self.undone.pop()?;
-        for c in &step.changes {
-            cues[c.cue].text.clone_from(&c.after);
-        }
-        let touched = step.changes.iter().map(|c| c.cue).collect();
+        let changes = step.changes.clone();
         self.done.push(step);
-        Some(touched)
+        Some(changes)
     }
 }

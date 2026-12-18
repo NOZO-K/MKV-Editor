@@ -2,6 +2,7 @@
 
 mod app;
 mod history;
+mod i18n;
 mod search;
 mod ui;
 #[cfg(test)]
@@ -15,7 +16,9 @@ use std::{path::Path, sync::Arc};
 fn main() -> eframe::Result {
     let mut options = eframe::NativeOptions {
         // Fills the screen at launch; the inner size is what "restore" goes back to.
-        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 700.0]).with_maximized(true).with_drag_and_drop(true),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 700.0]).with_min_inner_size([1000.0, 560.0])
+            .with_maximized(true)
+            .with_drag_and_drop(true),
         ..Default::default()
     };
     keep_quit_shortcut_in_app(&mut options);
@@ -24,6 +27,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             install_fallback_fonts(&cc.egui_ctx);
+            ui::apply_style(&cc.egui_ctx);
             let mut app = App::default();
             if let Some(arg) = std::env::args().nth(1) {
                 app.request_open(Path::new(&arg)); // convenience: `mkv-editor file.mkv`

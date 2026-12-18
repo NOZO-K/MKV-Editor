@@ -1,7 +1,7 @@
 //! Drives the real widgets headlessly (clicks, typing, shortcuts) and checks the file on disk.
 
 use crate::{
-    app::{App, Dialog, Tone},
+    app::{App, Dialog, Row, Tone},
     ui,
 };
 use eframe::egui::{self, Key, Modifiers};
@@ -39,6 +39,7 @@ fn harness(path: &Path) -> Harness<'static, App> {
     let mut h = Harness::builder()
         .with_size(egui::vec2(1500.0, 800.0))
         .build_ui_state(|ui, app: &mut App| ui::show(app, ui), app);
+    ui::apply_style(&h.ctx);
     h.run_steps(3);
     h
 }
@@ -66,6 +67,17 @@ fn wait_saved(h: &mut Harness<'static, App>) {
 fn set_text(h: &mut Harness<'static, App>, row: usize, text: &str) {
     h.state_mut().loaded.as_mut().unwrap().cues[row].text = text.into();
     h.run_steps(2);
+}
+
+/// Types wherever the keyboard focus is.
+fn type_here(h: &mut Harness<'static, App>, text: &str) {
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(3);
+}
+
+fn save(h: &mut Harness<'static, App>) {
+    click(h, "💾 Save");
+    wait_saved(h);
 }
 
 fn selected(h: &Harness<'static, App>) -> Vec<bool> {
@@ -98,18 +110,26 @@ fn shift_click_selects_a_range_and_master_checkbox_selects_all() {
 }
 
 #[test]
-fn delete_through_checkbox_and_confirmation() {
+fn deleting_waits_for_save_and_can_be_undone() {
     let path = fixture("delete");
     let len = std::fs::metadata(&path).unwrap().len();
     let mut h = harness(&path);
+    // Ticked lines: one click, no confirmation.
     click(&mut h, "Select line 2");
     click(&mut h, "🗑 Delete (1)");
-    click(&mut h, "Cancel");
-    assert_eq!(texts(&path).len(), 3);
-    click(&mut h, "🗑 Delete (1)");
-    click(&mut h, "🗑 Delete 1 line(s)");
-    wait_saved(&mut h);
-    assert_eq!(texts(&path), ["Hello world", "Third"]);
+    assert!(h.state().dirty() && h.state().dialog.is_none());
+    assert_eq!(texts(&path).len(), 3, "nothing written before saving");
+    click(&mut h, "Restore line 2");
+    assert!(!h.state().dirty());
+    click(&mut h, "↺ Undo");
+    assert!(h.state().dirty());
+    click(&mut h, "↺ Undo");
+    assert!(!h.state().dirty());
+
+    // The button of a row.
+    click(&mut h, "Delete line 2");
+    save(&mut h);
+    assert_eq!(texts(&path), ["Hello world", "Third"], "{:?}", h.state().status);
     assert_eq!(std::fs::metadata(&path).unwrap().len(), len);
 }
 
@@ -120,7 +140,7 @@ fn search_filters_and_replaces_then_command_s_saves() {
     shortcut(&mut h, Modifiers::COMMAND, Key::F);
     h.get_by_label("Find").type_text("HELLO");
     h.run_steps(3);
-    assert_eq!(h.state().loaded.as_ref().unwrap().visible, [0]);
+    assert_eq!(h.state().loaded.as_ref().unwrap().visible, [Row::Cue(0)]);
     assert!(h.query_by_label("Select line 2").is_none(), "filtered out");
 
     h.get_by_label("Replace with").focus();
@@ -137,7 +157,7 @@ fn search_filters_and_replaces_then_command_s_saves() {
 
     shortcut(&mut h, Modifiers::NONE, Key::Escape);
     assert!(!h.state().search.open);
-    assert_eq!(h.state().loaded.as_ref().unwrap().visible, [0, 1, 2]);
+    assert_eq!(h.state().loaded.as_ref().unwrap().visible, [Row::Cue(0), Row::Cue(1), Row::Cue(2)]);
 }
 
 #[test]
@@ -148,8 +168,7 @@ fn ticked_lines_hidden_by_the_filter_are_reported() {
     h.get_by_label("Find").type_text("hello");
     h.run_steps(3);
     assert_eq!(h.state().hidden_selected_count(), 1);
-    click(&mut h, "🗑 Delete (1)");
-    h.get_by_label("Warning: 1 of them are hidden by the search filter.");
+    h.get_by_label("1 ticked line(s) hidden by the filter");
 }
 
 #[test]
@@ -166,50 +185,84 @@ fn saving_keeps_the_chosen_encoding() {
 }
 
 #[test]
-fn refused_save_keeps_pending_edits() {
-    let path = fixture("refused");
+fn shifting_the_end_of_the_file_asks_first() {
+    let path = fixture("rewrite");
     let before = std::fs::read(&path).unwrap();
     let mut h = harness(&path);
     let long = "x".repeat(300);
     set_text(&mut h, 0, &long);
     click(&mut h, "💾 Save");
-    wait_saved(&mut h);
-    assert!(h.state().status.as_ref().is_some_and(|s| s.0));
-    assert!(h.state().dirty() && h.state().loaded.as_ref().unwrap().file.is_some());
+    assert!(matches!(h.state().dialog, Some(Dialog::ConfirmRewrite(_))));
+    click(&mut h, "Cancel");
+    assert!(h.state().dialog.is_none() && h.state().dirty());
     assert_eq!(std::fs::read(&path).unwrap(), before);
 
-    click(&mut h, "Allow shifting the end of the file");
     click(&mut h, "💾 Save");
+    click(&mut h, "Rewrite and save");
     wait_saved(&mut h);
     assert_eq!(texts(&path)[0], long);
 }
 
 #[test]
-fn add_line_dialog_reports_refusal_then_adds() {
+fn a_line_is_typed_in_the_list_and_written_on_save() {
     let path = fixture("add");
+    let before = std::fs::read(&path).unwrap();
+    let mut h = harness(&path);
+    // One click, then type: the new line has the focus.
+    click(&mut h, "Add a line after line 1");
+    type_here(&mut h, "New line");
+    let loaded = h.state().loaded.as_ref().unwrap();
+    assert_eq!((loaded.drafts.len(), loaded.drafts[0].text.as_str()), (1, "New line"));
+    assert_eq!(loaded.visible[1], Row::New(loaded.drafts[0].id), "right under line 1");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    click(&mut h, "💾 Save");
+    if h.state().dialog.is_some() {
+        click(&mut h, "Rewrite and save");
+    }
+    wait_saved(&mut h);
+    let t = texts(&path);
+    assert_eq!((t.len(), t[1].as_str()), (4, "New line"), "{:?}", h.state().status);
+}
+
+#[test]
+fn replacing_a_line_is_written_in_place_in_one_save() {
+    let path = fixture("swap");
+    let len = std::fs::metadata(&path).unwrap().len();
+    let mut h = harness(&path);
+    let start = subs::format_time(h.state().loaded.as_ref().unwrap().cues[1].start_ms);
+    click(&mut h, "Delete line 2");
+    click(&mut h, "Add a line after line 1");
+    type_here(&mut h, "Shorter");
+    h.state_mut().loaded.as_mut().unwrap().drafts[0].start = start;
+    h.state_mut().loaded.as_mut().unwrap().drafts[0].end = "0:00:30.000".into();
+    h.run_steps(3);
+    assert_eq!(h.state_mut().preview().unwrap().tone, Tone::Good);
+    save(&mut h);
+    assert_eq!(texts(&path), ["Hello world", "Shorter", "Third"], "{:?}", h.state().status);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), len);
+}
+
+#[test]
+fn an_unfinished_new_line_blocks_saving_and_can_be_dropped() {
+    let path = fixture("unfinished");
+    let before = std::fs::read(&path).unwrap();
     let mut h = harness(&path);
     click(&mut h, "➕ Add line");
-    h.get_by_label("Text").focus();
-    h.run_steps(2);
-    h.get_by_label("Text").type_text("New line");
+    assert_eq!(h.state_mut().preview().unwrap().tone, Tone::Info);
+    save(&mut h);
+    assert!(h.state().status.as_ref().is_some_and(|s| s.0), "{:?}", h.state().status);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    type_here(&mut h, "Text");
+    h.state_mut().loaded.as_mut().unwrap().drafts[0].end = "nonsense".into();
     h.run_steps(3);
-    click(&mut h, "Add");
-    wait_saved(&mut h);
-    match &h.state().dialog {
-        Some(Dialog::AddLine(form)) => {
-            assert_eq!(form.text, "New line", "typed text must survive a refusal");
-            assert!(form.error.is_some());
-        }
-        _ => panic!("dialog should reopen: {:?}", h.state().status),
-    }
-    // The same checkbox exists in the toolbar and in the dialog.
-    h.state_mut().allow_rewrite = true;
-    h.run_steps(2);
-    click(&mut h, "Add");
-    wait_saved(&mut h);
-    assert!(h.state().dialog.is_none());
-    let t = texts(&path);
-    assert_eq!((t.len(), t.last().unwrap().as_str()), (4, "New line"), "{:?}", h.state().status);
+    assert_eq!(h.state_mut().preview().unwrap().tone, Tone::Error);
+    click(&mut h, "Remove new line");
+    assert!(!h.state().dirty());
+    // Undoing brings the line back with what was typed.
+    click(&mut h, "↺ Undo");
+    assert_eq!(h.state().loaded.as_ref().unwrap().drafts[0].text, "Text");
 }
 
 #[test]
@@ -286,11 +339,15 @@ fn export_includes_unsaved_edits_and_leaves_the_video_alone() {
     assert_eq!(h.state().export_name(), Some(("export.track3.srt".into(), "srt")));
     h.get_by_label("📤 Export…");
     set_text(&mut h, 0, "Changed");
+    click(&mut h, "Delete line 3");
+    click(&mut h, "➕ Add line");
+    type_here(&mut h, "Appended");
     let out = path.with_extension("srt");
     h.state_mut().export_to(&out);
     let srt = std::fs::read_to_string(&out).unwrap();
     assert!(srt.starts_with("1\n00:00:"), "{srt}");
     assert!(srt.contains("\nChanged\n\n2\n") && srt.contains("Second line éàç"), "{srt}");
+    assert!(srt.contains("\nAppended\n") && !srt.contains("Third"), "{srt}");
     assert!(h.state().dirty(), "exporting is not saving");
 
     h.state_mut().export_to(&path);
@@ -325,9 +382,9 @@ fn legacy_encoding_is_applied_when_opening() {
     for cue in &mut h.state_mut().loaded.as_mut().unwrap().cues {
         cue.text = "Où étiez-vous passés ? Ça a été très désagréable.".into();
     }
-    h.state_mut().allow_rewrite = true;
     h.run_steps(3);
     click(&mut h, "💾 Save");
+    click(&mut h, "Rewrite and save");
     wait_saved(&mut h);
 
     let h = harness(&path);
@@ -372,12 +429,12 @@ fn replace_all_and_revert_can_be_undone() {
     h.run_steps(2);
     click(&mut h, "Replace all");
     assert_eq!(line(&h, 0), "Howdy world");
-    click(&mut h, "↶ Undo");
+    click(&mut h, "↺ Undo");
     assert_eq!(line(&h, 0), "Hello world");
-    click(&mut h, "↷ Redo");
-    click(&mut h, "Revert changes");
+    click(&mut h, "↻ Redo");
+    click(&mut h, "Discard changes");
     assert_eq!(line(&h, 0), "Hello world");
-    click(&mut h, "↶ Undo");
+    click(&mut h, "↺ Undo");
     assert_eq!(line(&h, 0), "Howdy world");
 }
 
@@ -396,19 +453,20 @@ fn preview_announces_a_shift_before_writing() {
     set_text(&mut h, 0, &"x".repeat(300));
     let note = h.state_mut().preview().unwrap();
     assert_eq!(note.tone, Tone::Warning, "{}", note.text);
-    assert!(note.text.contains("Allow shifting"), "{}", note.text);
-    h.get_by_label(&note.text);
+    assert!(note.text.contains("shifted"), "{}", note.text);
+    h.get_by_label(&format!("⚠ {}", note.text));
     assert_eq!(std::fs::read(&path).unwrap(), before, "a preview writes nothing");
 }
 
 #[test]
 fn buttons_stay_in_place_when_something_changes() {
     let mut h = harness(&fixture("stable"));
-    let fixed = ["📂 Open…", "↶ Undo", "Revert changes", "💾 Save", "➕ Add line", "📤 Export…"];
+    let fixed = ["📂 Open…", "↺ Undo", "➕ Add line", "📤 Export…", "Discard changes", "💾 Save"];
     let places = |h: &Harness<'static, App>| fixed.map(|label| h.get_by_label(label).rect());
     let before = places(&h);
     set_text(&mut h, 0, "changed");
     click(&mut h, "Select line 1");
+    click(&mut h, "➕ Add line");
     assert_eq!(places(&h), before);
 
     click(&mut h, "🔍 Search");
@@ -416,17 +474,4 @@ fn buttons_stay_in_place_when_something_changes() {
     h.state_mut().search.query = "a".into();
     h.run_steps(3);
     assert_eq!(h.get_by_label("Replace all").rect(), replace);
-}
-
-#[test]
-fn add_dialog_buttons_stay_in_place_while_typing() {
-    let mut h = harness(&fixture("stable-add"));
-    click(&mut h, "➕ Add line");
-    let place = h.get_by_label("Add").rect();
-    for (start, end, text) in [("0:00:20.000", "0:00:21.000", "hello"), ("oops", "0:00:21.000", "hello"), ("0:00:22.000", "0:00:21.000", "")] {
-        let Some(Dialog::AddLine(form)) = &mut h.state_mut().dialog else { panic!("dialog closed") };
-        (form.start, form.end, form.text) = (start.into(), end.into(), text.into());
-        h.run_steps(3);
-        assert_eq!(h.get_by_label("Add").rect(), place, "{start} {end} {text:?}");
-    }
 }
