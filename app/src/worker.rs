@@ -115,7 +115,8 @@ pub fn plan(
     let mut inserts = Vec::new();
     if let Some(n) = new_line {
         let track = file.tracks.iter().find(|t| t.number == track).ok_or("Track not found.")?;
-        inserts.push(subs::new_line(file, track, cues, n.start_ms, n.end_ms, &n.text, enc).map_err(describe)?);
+        let line = subs::new_line(file, track, cues, n.start_ms, n.end_ms, &n.text, enc, &inserts).map_err(describe)?;
+        inserts.push(line);
     }
     let opts = edit::Options { allow_rewrite, compact_deletions: false };
     edit::plan_full(file, &edits, &deletes, &inserts, opts).map_err(|e| match e {

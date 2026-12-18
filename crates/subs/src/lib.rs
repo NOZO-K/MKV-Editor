@@ -187,7 +187,9 @@ fn block_text(text: &str, is_ass: bool) -> String {
 }
 
 /// Builds a new line for `track`. For ASS, the style is copied from the line preceding it and
-/// it takes the smallest unused ReadOrder.
+/// it takes the smallest ReadOrder unused by `cues` and by `others`, the new lines already built
+/// for the same save.
+#[allow(clippy::too_many_arguments)] // one per property of the line, plus its context
 pub fn new_line(
     file: &MkvFile,
     track: &Track,
@@ -196,6 +198,7 @@ pub fn new_line(
     end_ms: i64,
     text: &str,
     enc: &'static Encoding,
+    others: &[edit::Insert],
 ) -> Result<edit::Insert, Error> {
     let kind = editable_kind(track)?;
     if start_ms < 0 || end_ms <= start_ms {
@@ -209,10 +212,11 @@ pub fn new_line(
         let field = |c: &Cue, n: usize| c.prefix.split(|&b| b == b',').nth(n).map(<[u8]>::to_vec);
         // Smallest unused ReadOrder: a re-added line gets the deleted one's number back, so it
         // takes no more bytes than before and keeps its place when the track is extracted.
+        let number = |f: &[u8]| std::str::from_utf8(f).ok()?.trim().parse::<u64>().ok();
         let used: std::collections::HashSet<u64> = cues
             .iter()
-            .filter_map(|c| field(c, 0))
-            .filter_map(|f| String::from_utf8(f).ok()?.trim().parse().ok())
+            .filter_map(|c| number(&field(c, 0)?))
+            .chain(others.iter().filter_map(|i| number(i.data.split(|&b| b == b',').next()?)))
             .collect();
         let read_order = (0u64..).find(|n| !used.contains(n)).unwrap_or(0);
         let style = cues

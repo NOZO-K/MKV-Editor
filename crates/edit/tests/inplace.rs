@@ -581,3 +581,45 @@ fn journal_left_next_to_a_replaced_file_is_not_applied() {
     assert!(recover(&path).is_err());
     assert_eq!(fs::read(&path).unwrap(), fs::read(fixture("crc.mkv")).unwrap());
 }
+
+// ---------------------------------------------------------------- delete and add in one save
+
+#[test]
+fn line_added_in_the_same_save_takes_the_place_of_a_deleted_one() {
+    // Every length up to the deleted text, including the one that would leave a single byte.
+    for len in 1.."Second line éàç".len() {
+        let path = copy_to_tmp("sample.mkv", "swap.mkv");
+        let size = fs::metadata(&path).unwrap().len();
+        let (f, blk) = delete_of(&path, SRT, 1);
+        let text = "n".repeat(len);
+        let new = [insert(blk.timestamp, &text)];
+        let p = edit::plan_full(&f, &[], &[blk], &new, edit::Options::default()).unwrap();
+        assert_eq!((p.level, p.new_len), (Level::InPlace, size), "length {len}");
+        drop(f);
+        apply(&path, &p).unwrap();
+        assert_index_ok(&path);
+        assert_eq!(texts(&path, SRT), ["Hello world", text.as_str(), "Third"]);
+    }
+}
+
+#[test]
+fn several_new_lines_share_the_space_of_a_deleted_one() {
+    let path = copy_to_tmp("sample.mkv", "share.mkv");
+    let size = fs::metadata(&path).unwrap().len();
+    let (f, e) = edit_of(&path, SRT, 1, &"long ".repeat(60));
+    let p = plan(&f, &e, true).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+    let grown = fs::metadata(&path).unwrap().len();
+    assert!(grown > size);
+
+    let (f, blk) = delete_of(&path, SRT, 1);
+    let new = [insert(blk.timestamp, "one"), insert(blk.timestamp + 1, "two"), insert(blk.timestamp + 2, "three")];
+    let p = edit::plan_full(&f, &[], &[blk], &new, edit::Options::default()).unwrap();
+    assert_eq!((p.level, p.new_len), (Level::InPlace, grown));
+    drop(f);
+    apply(&path, &p).unwrap();
+    assert_index_ok(&path);
+    assert_eq!(texts(&path, SRT), ["Hello world", "one", "two", "three", "Third"]);
+    assert_eq!(texts(&path, 4).len(), 2);
+}
