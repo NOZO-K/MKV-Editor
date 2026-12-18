@@ -51,16 +51,6 @@ impl eframe::App for App {
     }
 }
 
-fn human(n: u64) -> String {
-    const U: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let (mut v, mut i) = (n as f64, 0);
-    while v >= 1024.0 && i < 3 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", U[i]) }
-}
-
 /// egui's built-in fonts lack CJK glyphs; add a system font as fallback when available.
 fn install_fallback_fonts(ctx: &egui::Context) {
     let candidates = [

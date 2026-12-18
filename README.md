@@ -51,7 +51,7 @@ cargo run -p mkv-editor --release -- movie.mkv # or open it directly
 ```mermaid
 flowchart LR
     A[Open an .mkv<br/>drag & drop or Ctrl/⌘+O] --> B[Pick the subtitle track<br/>and the encoding]
-    B --> C[Edit, add,<br/>delete lines]
+    B --> C[Edit, add,<br/>delete lines,<br/>with preview]
     C --> D[Save<br/>Ctrl/⌘+S]
     D --> E[(The .mkv is<br/>patched in place)]
 ```
@@ -85,6 +85,10 @@ flowchart LR
 - Keystrokes on one line are undone together, up to a pause of one second.
 - Adding and deleting lines are written immediately and **cannot** be undone.
 - The history is cleared once the file is saved.
+
+### 👁 Preview before writing
+While changes are pending, the bottom of the window says what saving will do: written in place,
+or end of the file shifted (and how much would be rewritten). The *Add line* dialog does the same.
 
 ### ➕ Adding a line
 - The line goes into the Cluster that covers its start time.
@@ -159,6 +163,7 @@ cargo run -p mkvsub -- export movie.mkv 3 subtitles.srt  # export track 3
 ```
 
 `--allow-rewrite` allows shifting the end of the file when a change does not fit in place.
+`--dry-run` (for `set`, `delete`, `add`) reports what would be written without touching the file.
 `--encoding <name>` (for `dump`, `set`, `add`, `export`) replaces the detected encoding.
 
 ---

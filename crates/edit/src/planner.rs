@@ -101,6 +101,33 @@ impl Plan {
     }
 }
 
+/// "85 B", "1.2 GB"…
+pub fn human_size(n: u64) -> String {
+    const U: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let (mut v, mut i) = (n as f64, 0);
+    while v >= 1024.0 && i < 3 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", U[i]) }
+}
+
+impl Plan {
+    /// What applying this plan does, in one sentence.
+    pub fn summary(&self) -> String {
+        match (self.level, &self.rewrite) {
+            (Level::None, _) => "Nothing to write.".into(),
+            (_, None) => format!("Written in place ({}); the file size does not change.", human_size(self.bytes_written())),
+            (_, Some(rw)) => format!(
+                "The end of the file will be shifted: {} rewritten, using as much temporary disk space; {} → {}.",
+                human_size(self.new_len - rw.start),
+                human_size(self.orig_len),
+                human_size(self.new_len)
+            ),
+        }
+    }
+}
+
 /// Builds an EBML Void element occupying exactly `total` bytes (0 or >= 2).
 pub fn void_bytes(total: usize) -> Result<Vec<u8>, Error> {
     match total {

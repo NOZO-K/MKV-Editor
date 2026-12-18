@@ -1,7 +1,7 @@
 //! Widgets: toolbar, search bar, line list and dialogs.
 
 use crate::{
-    app::{AddForm, App, Dialog},
+    app::{AddForm, App, Dialog, Note, Tone},
     history::Change,
 };
 use eframe::egui::{self, Color32, Key, Modifiers};
@@ -100,15 +100,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     });
-    egui::Panel::bottom("status").show(ui, |ui| match &app.status {
-        Some((true, m)) => {
-            ui.colored_label(RED, m);
+    egui::Panel::bottom("status").show(ui, |ui| {
+        let preview = app.preview();
+        if let Some(note) = &preview {
+            note_label(ui, note);
         }
-        Some((false, m)) => {
-            ui.colored_label(GREEN, m);
-        }
-        None => {
-            ui.weak("Changes are written directly into the file, without rebuilding the container.");
+        match &app.status {
+            Some((true, m)) => {
+                ui.colored_label(RED, m);
+            }
+            Some((false, m)) => {
+                ui.colored_label(GREEN, m);
+            }
+            None if preview.is_none() => {
+                ui.weak("Changes are written directly into the file, without rebuilding the container.");
+            }
+            None => {}
         }
     });
     egui::CentralPanel::default().show(ui, |ui| {
@@ -136,6 +143,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             None => {}
         }
     }
+}
+
+fn note_label(ui: &mut egui::Ui, note: &Note) {
+    let color = match note.tone {
+        Tone::Good => GREEN,
+        Tone::Warning => ORANGE,
+        Tone::Error => RED,
+    };
+    ui.colored_label(color, &note.text);
 }
 
 fn toolbar(app: &mut App, ui: &mut egui::Ui) {
@@ -406,6 +422,7 @@ fn delete_dialog(app: &mut App, ctx: &egui::Context) {
 
 fn add_dialog(app: &mut App, ctx: &egui::Context, mut form: AddForm) {
     let dirty = app.dirty();
+    let preview = app.preview_add(&mut form);
     let mut decision = None;
     egui::Modal::new(egui::Id::new("add_line")).show(ctx, |ui| {
         ui.set_width(420.0);
@@ -433,6 +450,9 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, mut form: AddForm) {
         ui.checkbox(&mut app.allow_rewrite, ALLOW_REWRITE);
         if let Some(e) = &form.error {
             ui.colored_label(RED, e);
+        }
+        if let Some(note) = &preview {
+            note_label(ui, note);
         }
         ui.weak("Reserved space is reused when there is enough in the right place. The line is written immediately.");
         if dirty {

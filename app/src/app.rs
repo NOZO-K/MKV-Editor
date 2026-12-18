@@ -7,6 +7,7 @@ use crate::{
 use eframe::egui;
 use mkv::MkvFile;
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -31,6 +32,23 @@ pub struct Loaded {
     pub visible: Vec<usize>,
     /// Undo / redo of the pending changes of this track.
     pub history: History,
+    /// Cached result of `App::preview`, keyed by the changes it was computed for.
+    preview: Option<(u64, Note)>,
+}
+
+/// How much attention a message deserves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Warning,
+    Error,
+}
+
+/// What a write would do.
+#[derive(Debug, Clone)]
+pub struct Note {
+    pub tone: Tone,
+    pub text: String,
 }
 
 pub struct Search {
@@ -56,6 +74,7 @@ pub struct AddForm {
     pub end: String,
     pub text: String,
     pub error: Option<String>,
+    preview: Option<(u64, Note)>,
 }
 
 pub enum Dialog {
@@ -185,6 +204,7 @@ impl App {
             anchor: None,
             visible: vec![],
             history: History::default(),
+            preview: None,
         });
         let skipped = (encoded > 0)
             .then(|| format!("{encoded} compressed or encrypted subtitle track(s) are not shown: editing them is not supported."));
@@ -250,6 +270,7 @@ impl App {
                 l.cues = cues;
                 l.track = track;
                 l.history = History::default();
+                l.preview = None;
                 self.refresh_filter();
             }
             Err(e) => self.error(format!("Could not read the subtitles: {e}")),
@@ -408,6 +429,54 @@ impl App {
         self.status = Some((false, format!("{done}: {what}.")));
     }
 
+    // ------------------------------------------------------------------ preview
+
+    /// What saving the pending changes would do (`None` if there are none). Nothing is written.
+    pub fn preview(&mut self) -> Option<Note> {
+        if !self.dirty() {
+            return None;
+        }
+        let allow_rewrite = self.allow_rewrite;
+        let l = self.loaded.as_mut()?;
+        let file = l.file.as_ref()?;
+        let mut key = DefaultHasher::new();
+        allow_rewrite.hash(&mut key);
+        let mut lines = 0;
+        for c in l.cues.iter().filter(|c| c.is_modified()) {
+            (c.index, &c.text).hash(&mut key);
+            lines += 1;
+        }
+        let key = key.finish();
+        if l.preview.as_ref().is_none_or(|p| p.0 != key) {
+            let planned = worker::plan(file, l.track, &l.cues, &[], None, &self.enc_name, true);
+            let mut note = describe(planned, allow_rewrite);
+            note.text = format!("To save: {lines} line(s). {}", note.text);
+            l.preview = Some((key, note));
+        }
+        l.preview.as_ref().map(|p| p.1.clone())
+    }
+
+    /// The same for the line being typed in the "add line" dialog, once it is complete.
+    pub fn preview_add(&mut self, form: &mut AddForm) -> Option<Note> {
+        let (start_ms, end_ms) = (subs::parse_time(&form.start)?, subs::parse_time(&form.end)?);
+        if end_ms <= start_ms || form.text.trim().is_empty() {
+            return None;
+        }
+        let allow_rewrite = self.allow_rewrite;
+        let l = self.loaded.as_ref()?;
+        let file = l.file.as_ref()?;
+        let mut key = DefaultHasher::new();
+        (start_ms, end_ms, &form.text, allow_rewrite).hash(&mut key);
+        let key = key.finish();
+        if form.preview.as_ref().is_none_or(|p| p.0 != key) {
+            let line = worker::NewLine { start_ms, end_ms, text: form.text.clone() };
+            let planned = worker::plan(file, l.track, &l.cues, &[], Some(&line), &self.enc_name, true);
+            form.preview = Some((key, describe(planned, allow_rewrite)));
+        }
+        form.preview.as_ref().map(|p| p.1.clone())
+    }
+
+    /// A blank "add line" form, placed right after the ticked line, or else after the last one.
     pub fn new_add_form(&self) -> AddForm {
         let start = self.loaded.as_ref().map_or(0, |l| {
             let ticked: Vec<usize> = (0..l.cues.len()).filter(|&i| l.selected[i]).collect();
@@ -572,5 +641,17 @@ impl App {
     pub fn save_and_quit(&mut self, ctx: &egui::Context) {
         self.quit_after_save = true;
         self.save(ctx);
+    }
+}
+
+/// Turns a plan computed with the shift allowed into a message for the current setting.
+fn describe(planned: Result<edit::Plan, String>, allow_rewrite: bool) -> Note {
+    match planned {
+        Err(text) => Note { tone: Tone::Error, text },
+        Ok(plan) if plan.level != edit::Level::Rewrite => Note { tone: Tone::Good, text: plan.summary() },
+        Ok(plan) => {
+            let ask = if allow_rewrite { "" } else { " Tick \"Allow shifting the end of the file\" first." };
+            Note { tone: Tone::Warning, text: plan.summary() + ask }
+        }
     }
 }

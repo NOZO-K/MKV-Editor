@@ -1,7 +1,7 @@
 //! Saving on a background thread, so that rewriting a large file never freezes the window.
 
-use crate::human;
 use eframe::egui;
+use edit::human_size as human;
 use mkv::MkvFile;
 use std::{
     path::PathBuf,
@@ -83,12 +83,22 @@ pub fn spawn(request: Request, ctx: egui::Context) -> Job {
     Job { rx, progress }
 }
 
-fn plan(r: &Request) -> Result<edit::Plan, String> {
-    let enc = subs::encoding_by_name(r.encoding);
+/// Computes what writing these changes would do; nothing is written.
+/// `delete` may be empty when no line is to be removed.
+pub fn plan(
+    file: &MkvFile,
+    track: u64,
+    cues: &[Cue],
+    delete: &[bool],
+    new_line: Option<&NewLine>,
+    encoding: &str,
+    allow_rewrite: bool,
+) -> Result<edit::Plan, String> {
+    let enc = subs::encoding_by_name(encoding);
     let mut kept = Vec::new();
     let mut deletes = Vec::new();
-    for (cue, gone) in r.cues.iter().zip(&r.delete) {
-        if *gone {
+    for (i, cue) in cues.iter().enumerate() {
+        if delete.get(i) == Some(&true) {
             deletes.push(cue.block);
         } else {
             kept.push(cue.clone());
@@ -103,12 +113,12 @@ fn plan(r: &Request) -> Result<edit::Plan, String> {
     };
     let edits = subs::pending_edits(&kept, enc).map_err(describe)?;
     let mut inserts = Vec::new();
-    if let Some(n) = &r.new_line {
-        let track = r.file.tracks.iter().find(|t| t.number == r.track).ok_or("Track not found.")?;
-        inserts.push(subs::new_line(&r.file, track, &r.cues, n.start_ms, n.end_ms, &n.text, enc).map_err(describe)?);
+    if let Some(n) = new_line {
+        let track = file.tracks.iter().find(|t| t.number == track).ok_or("Track not found.")?;
+        inserts.push(subs::new_line(file, track, cues, n.start_ms, n.end_ms, &n.text, enc).map_err(describe)?);
     }
-    let opts = edit::Options { allow_rewrite: r.allow_rewrite, compact_deletions: false };
-    edit::plan_full(&r.file, &edits, &deletes, &inserts, opts).map_err(|e| match e {
+    let opts = edit::Options { allow_rewrite, compact_deletions: false };
+    edit::plan_full(file, &edits, &deletes, &inserts, opts).map_err(|e| match e {
         edit::Error::NoRoom { rewrite_bytes, .. } => format!(
             "Not enough room at this place in the file. The end of the file has to be shifted (≈ {} to rewrite): \
              tick \"Allow shifting the end of the file\" to continue.",
@@ -122,7 +132,9 @@ fn plan(r: &Request) -> Result<edit::Plan, String> {
 }
 
 fn run(request: Request, progress: &Progress, ctx: &egui::Context) -> Outcome {
-    let plan = match plan(&request) {
+    let r = &request;
+    let planned = plan(&r.file, r.track, &r.cues, &r.delete, r.new_line.as_ref(), r.encoding, r.allow_rewrite);
+    let plan = match planned {
         Ok(p) => p,
         Err(message) => return Outcome::Refused { file: Box::new(request.file), message },
     };

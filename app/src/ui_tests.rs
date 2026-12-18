@@ -1,7 +1,7 @@
 //! Drives the real widgets headlessly (clicks, typing, shortcuts) and checks the file on disk.
 
 use crate::{
-    app::{App, Dialog},
+    app::{App, Dialog, Tone},
     ui,
 };
 use eframe::egui::{self, Key, Modifiers};
@@ -379,4 +379,24 @@ fn replace_all_and_revert_can_be_undone() {
     assert_eq!(line(&h, 0), "Hello world");
     click(&mut h, "↶ Undo");
     assert_eq!(line(&h, 0), "Howdy world");
+}
+
+#[test]
+fn preview_announces_a_shift_before_writing() {
+    let path = fixture("preview");
+    let before = std::fs::read(&path).unwrap();
+    let mut h = harness(&path);
+    assert!(h.state_mut().preview().is_none());
+
+    set_text(&mut h, 0, "Hi");
+    let note = h.state_mut().preview().unwrap();
+    assert_eq!(note.tone, Tone::Good, "{}", note.text);
+    assert!(note.text.contains("in place"), "{}", note.text);
+
+    set_text(&mut h, 0, &"x".repeat(300));
+    let note = h.state_mut().preview().unwrap();
+    assert_eq!(note.tone, Tone::Warning, "{}", note.text);
+    assert!(note.text.contains("Allow shifting"), "{}", note.text);
+    h.get_by_label(&note.text);
+    assert_eq!(std::fs::read(&path).unwrap(), before, "a preview writes nothing");
 }
