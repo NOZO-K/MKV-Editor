@@ -8,7 +8,7 @@ license.workspace = true
 mkv = { path = "../crates/mkv" }
 edit = { path = "../crates/edit" }
 subs = { path = "../crates/subs" }
-eframe = "0.35.0"
+eframe = "0.38.1"
 rfd = "0.18.0"
 sys-locale = "0.3.2"
 
