@@ -66,6 +66,12 @@ flowchart LR
 
 The window opens maximized and follows the system's light or dark theme.
 
+### 🌍 Languages
+The interface is available in **English, French, German, Spanish, Italian and Portuguese** (Brazil).
+It starts in the language of the system; the selector at the bottom right changes it, and the choice
+is remembered (`mkv-editor/language` in the configuration folder of your system). Technical details
+reported by the engine, such as why a damaged file was rejected, stay in English.
+
 ---
 
 ## Features

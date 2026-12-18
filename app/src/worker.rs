@@ -2,7 +2,6 @@
 
 use crate::i18n::{fill, Lang};
 use eframe::egui;
-use edit::human_size as human;
 use mkv::MkvFile;
 use std::{
     path::PathBuf,
@@ -121,7 +120,7 @@ pub fn plan(
     let edits = subs::pending_edits(&kept, enc).map_err(describe)?;
     let mut inserts = Vec::new();
     if !changes.new_lines.is_empty() {
-        let track = file.tracks.iter().find(|t| t.number == track).ok_or("Track not found.")?;
+        let track = file.tracks.iter().find(|t| t.number == track).ok_or(lang.track_missing())?;
         // The lines that stay give the style; a number freed by a deletion can be used again.
         let like: &[Cue] = if kept.is_empty() { changes.cues } else { &kept };
         for n in changes.new_lines {
@@ -131,7 +130,7 @@ pub fn plan(
     }
     let opts = edit::Options { allow_rewrite, compact_deletions: false };
     edit::plan_full(file, &edits, &deletes, &inserts, opts).map_err(|e| match e {
-        edit::Error::NoRoom { rewrite_bytes, .. } => fill(lang.no_room(), &[("size", &human(rewrite_bytes))]),
+        edit::Error::NoRoom { rewrite_bytes, .. } => fill(lang.no_room(), &[("size", &lang.size(rewrite_bytes))]),
         edit::Error::NoCluster { .. } => lang.no_cluster().into(),
         other => other.to_string(),
     })
@@ -168,9 +167,9 @@ fn run(request: Request, progress: &Progress, ctx: &egui::Context) -> Outcome {
             lang.saved_rewrite(),
             &[
                 ("what", &what),
-                ("size", &human(plan.bytes_written())),
-                ("from", &human(plan.orig_len)),
-                ("to", &human(plan.new_len)),
+                ("size", &lang.size(plan.bytes_written())),
+                ("from", &lang.size(plan.orig_len)),
+                ("to", &lang.size(plan.new_len)),
             ],
         ),
     })

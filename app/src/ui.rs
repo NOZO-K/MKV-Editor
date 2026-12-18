@@ -9,6 +9,8 @@ use eframe::egui::{
     self, vec2, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Modifiers, RichText, Shape, Stroke, TextStyle,
 };
 
+/// The smallest window in which the toolbar holds on one line, in every language.
+pub const MIN_WINDOW: [f32; 2] = [1150.0, 560.0];
 const ROW_H: f32 = 52.0;
 const HEADER_H: f32 = 22.0;
 const CHECK_W: f32 = 28.0;
@@ -130,7 +132,8 @@ fn pick_file(app: &mut App) {
 
 fn pick_export(app: &mut App) {
     let Some((file_name, extension)) = app.export_name() else { return };
-    let mut dialog = rfd::FileDialog::new().add_filter("Subtitles", &[extension]).set_file_name(file_name);
+    let mut dialog =
+        rfd::FileDialog::new().add_filter(app.lang.subtitle_files(), &[extension]).set_file_name(file_name);
     if let Some(folder) = app.loaded.as_ref().and_then(|l| l.path.parent()) {
         dialog = dialog.set_directory(folder);
     }
@@ -264,6 +267,28 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
     // Room for the preview and the status together: the list does not jump when one appears.
     ui.set_min_height(2.0 * ui.text_style_height(&TextStyle::Body) + ui.spacing().item_spacing.y);
     ui.set_min_width(ui.available_width());
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        ui.add_enabled_ui(!app.saving() && app.dialog.is_none(), |ui| language_selector(app, ui));
+        ui.with_layout(Layout::top_down(Align::Min), |ui| messages(app, ui));
+    });
+}
+
+/// Languages are listed under their own name, so that anyone can find theirs.
+fn language_selector(app: &mut App, ui: &mut egui::Ui) {
+    let mut chosen = app.lang;
+    egui::ComboBox::from_id_salt("language")
+        .selected_text(chosen.native_name())
+        .show_ui(ui, |ui| {
+            for lang in Lang::ALL {
+                ui.selectable_value(&mut chosen, lang, lang.native_name());
+            }
+        })
+        .response
+        .on_hover_text(app.lang.language());
+    app.set_language(chosen);
+}
+
+fn messages(app: &mut App, ui: &mut egui::Ui) {
     let c = colors(ui);
     let preview = app.preview();
     if let Some(note) = &preview {

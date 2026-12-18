@@ -3,7 +3,7 @@
 use crate::{
     history::{Change, History},
     i18n::{fill, Lang},
-    search, worker,
+    search, settings, worker,
 };
 use eframe::egui;
 use mkv::MkvFile;
@@ -204,6 +204,8 @@ struct Pending {
 pub struct App {
     pub loaded: Option<Loaded>,
     pub lang: Lang,
+    /// Where the language choice is saved; `None`: it is not kept.
+    preferences: Option<PathBuf>,
     pub enc_name: String,
     /// The encoding was picked by hand: stop detecting it for this file.
     pub enc_manual: bool,
@@ -233,6 +235,7 @@ impl Default for App {
         Self {
             loaded: None,
             lang: Lang::default(),
+            preferences: None,
             enc_name: "UTF-8".into(),
             enc_manual: false,
             hint: None,
@@ -254,6 +257,23 @@ impl Default for App {
 impl App {
     pub fn error(&mut self, msg: impl Into<String>) {
         self.status = Some((true, msg.into()));
+    }
+
+    /// Takes the saved language, or the system's, and remembers later choices in `file`.
+    pub fn load_preferences(&mut self, file: Option<PathBuf>) {
+        self.lang = settings::initial_language(file.as_deref());
+        self.preferences = file;
+    }
+
+    pub fn set_language(&mut self, lang: Lang) {
+        if lang == self.lang {
+            return;
+        }
+        self.lang = lang;
+        self.status = None; // written in the previous language
+        if let Some(Err(e)) = self.preferences.as_deref().map(|file| settings::save_language(file, lang)) {
+            self.error(fill(lang.settings_failed(), &[("e", &e)]));
+        }
     }
 
     pub fn saving(&self) -> bool {
@@ -862,7 +882,7 @@ fn describe(lang: Lang, planned: Result<edit::Plan, String>, (edited, added, del
         Ok(plan) => plan,
         Err(text) => return Note { tone: Tone::Error, text },
     };
-    let size = edit::human_size;
+    let size = |bytes| lang.size(bytes);
     let (tone, effect) = match plan.level {
         edit::Level::None => (Tone::Good, lang.effect_none().to_string()),
         edit::Level::InPlace => (Tone::Good, fill(lang.effect_in_place(), &[("bytes", &size(plan.bytes_written()))])),

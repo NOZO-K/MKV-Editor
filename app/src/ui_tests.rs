@@ -2,6 +2,7 @@
 
 use crate::{
     app::{App, Dialog, Row, Tone},
+    i18n::{fill, Lang},
     ui,
 };
 use eframe::egui::{self, Key, Modifiers};
@@ -474,4 +475,48 @@ fn buttons_stay_in_place_when_something_changes() {
     h.state_mut().search.query = "a".into();
     h.run_steps(3);
     assert_eq!(h.get_by_label("Replace all").rect(), replace);
+}
+
+#[test]
+fn the_toolbar_fits_the_smallest_window_in_every_language() {
+    let mut h = harness(&fixture("fit"));
+    let [width, height] = ui::MIN_WINDOW;
+    h.set_size(egui::vec2(width, height));
+    set_text(&mut h, 0, "changed");
+    for lang in Lang::ALL {
+        h.state_mut().lang = lang;
+        h.run_steps(3);
+        let delete = fill(lang.delete_n(), &[("n", &0)]);
+        let labels = [
+            lang.open(), lang.undo(), lang.redo(), lang.add_line(), &delete, lang.search(), lang.export(), lang.discard(),
+            lang.save(),
+        ];
+        let mut right = 0.0;
+        for label in labels {
+            let rect = h.get_by_label(label).rect();
+            assert!(rect.left() >= right, "{lang:?}: {label} overlaps the button before it ({} < {right})", rect.left());
+            right = rect.right();
+        }
+        assert!(right <= width, "{lang:?}: {right} is off the window");
+    }
+}
+
+#[test]
+fn the_language_is_chosen_in_the_window_and_remembered() {
+    let path = fixture("language");
+    let choice = path.with_extension("lang");
+    std::fs::write(&choice, "en").unwrap();
+    let mut h = harness(&path);
+    h.state_mut().load_preferences(Some(choice.clone()));
+    h.run_steps(3);
+    h.get_by_value("English").click();
+    h.run_steps(3);
+    click(&mut h, "Français");
+    assert_eq!(h.state().lang, Lang::French);
+    h.get_by_label("💾 Enregistrer");
+    assert_eq!(std::fs::read_to_string(&choice).unwrap(), "fr");
+
+    let mut app = App::default();
+    app.load_preferences(Some(choice));
+    assert_eq!(app.lang, Lang::French);
 }
