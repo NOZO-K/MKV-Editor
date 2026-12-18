@@ -161,7 +161,7 @@ fn add(path: &Path, track: u64, start: &str, end: &str, text: &str, chosen: Opti
     let enc = encoding_for(&f, track, chosen);
     let cues = subs::load_cues(&f, &t, enc)?;
     let time = |s: &str| subs::parse_time(s).ok_or("invalid time (expected h:mm:ss.mmm)");
-    let line = subs::new_line(&f, &t, &cues, time(start)?, time(end)?, &text.replace("\\n", "\n"), enc)?;
+    let line = subs::new_line(&f, &t, &cues, time(start)?, time(end)?, &text.replace("\\n", "\n"), enc, &[])?;
     let plan = edit::plan_full(&f, &[], &[], &[line], mode.options(false))?;
     drop(f);
     mode.finish(path, &plan)

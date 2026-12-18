@@ -86,7 +86,7 @@ fn exercise(path: &Path) {
         let deletes: Vec<_> = cues.iter().skip(1).take(1).map(|c| c.block).collect();
         let start = cues[cues.len() - 1].start_ms.saturating_add(100);
         let inserts: Vec<_> =
-            subs::new_line(&file, track, &cues, start, start.saturating_add(900), "new", enc)
+            subs::new_line(&file, track, &cues, start, start.saturating_add(900), "new", enc, &[])
                 .into_iter()
                 .collect();
         for compact_deletions in [false, true] {

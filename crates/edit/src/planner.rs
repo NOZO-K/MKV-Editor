@@ -1,6 +1,6 @@
 use ebml::{read_header, write_size, Size, VintError, ID_VOID};
 use mkv::{cluster_crc, ids, index_refs, IndexKind, MkvFile, SubtitleBlock};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -223,6 +223,8 @@ struct Slot {
     start: u64,
     end: u64,
     bytes: Vec<u8>,
+    /// Length of the new lines at the beginning of `bytes`, the rest being padding.
+    used: usize,
 }
 
 fn element(id: u8, payload: &[u8]) -> Vec<u8> {
@@ -241,9 +243,30 @@ fn new_block_group(ins: &Insert, rel: i16) -> Result<Vec<u8>, Error> {
     Ok(element(ids::BLOCK_GROUP as u8, &group))
 }
 
-/// Chooses the cluster covering the new subtitle, then either a reserved (Void) area of that
-/// cluster that is large enough, or the insertion point that keeps blocks in time order.
-fn place_insert(file: &MkvFile, ins: &Insert, taken: &[Op]) -> Result<(mkv::ClusterInfo, Slot), Error> {
+/// The same BlockGroup with its size field one byte wider, for a room that would otherwise be
+/// left with a single byte: too small for a Void.
+fn widen_group(group: &[u8]) -> Result<Vec<u8>, Error> {
+    let width = 1 + group[1].leading_zeros() as usize;
+    let payload = &group[1 + width..];
+    let mut out = vec![group[0]];
+    out.extend(write_size(payload.len() as u64, width + 1)?);
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Chooses the cluster covering the new subtitle, then either a reserved area of that cluster
+/// that is large enough, or the insertion point that keeps blocks in time order.
+///
+/// A reserved area is made of Voids and of the subtitles deleted by this same plan (`freed`,
+/// container offsets). `filled` gives, per area start, how many bytes earlier new lines of this
+/// plan already use in it.
+fn place_insert(
+    file: &MkvFile,
+    ins: &Insert,
+    taken: &[Op],
+    freed: &HashSet<u64>,
+    filled: &HashMap<u64, usize>,
+) -> Result<(mkv::ClusterInfo, Slot), Error> {
     let buf = file.bytes();
     let no_cluster = || Error::NoCluster { timestamp: ins.timestamp };
     let cluster = file
@@ -259,16 +282,24 @@ fn place_insert(file: &MkvFile, ins: &Insert, taken: &[Op]) -> Result<(mkv::Clus
     let tolerance = (LATE_TOLERANCE_NS / file.timestamp_scale.max(1)) as i64;
 
     let free = |s: u64, e: u64| !taken.iter().any(|o| s < o.end && o.start < e);
-    // Fits a run of adjacent Voids [s, e): the block group followed by a smaller Void.
+    // Fits an area [s, e): the lines already placed there, this one, then a smaller Void.
     let fill = |s: u64, e: u64| -> Option<Slot> {
-        let room = (e - s) as usize;
+        let used = filled.get(&s).copied().unwrap_or(0);
+        let mut bytes = if used == 0 {
+            if !free(s, e) {
+                return None;
+            }
+            Vec::new()
+        } else {
+            taken.iter().find(|o| o.start == s && o.end == e)?.bytes[..used].to_vec()
+        };
+        let room = (e - s) as usize - used;
+        let group = if room == group.len() + 1 { widen_group(&group).ok()? } else { group.clone() };
         let rest = room.checked_sub(group.len())?;
-        if rest == 1 || !free(s, e) {
-            return None;
-        }
-        let mut bytes = group.clone();
+        bytes.extend(group);
+        let used = bytes.len();
         bytes.extend(void_bytes(rest).ok()?);
-        Some(Slot { start: s, end: e, bytes })
+        Some(Slot { start: s, end: e, bytes, used })
     };
 
     let h = cluster.header;
@@ -277,7 +308,7 @@ fn place_insert(file: &MkvFile, ins: &Insert, taken: &[Op]) -> Result<(mkv::Clus
     let mut insert_at = None;
     for el in ebml::children(buf, h.data_offset(), h.end) {
         let el = el.map_err(Error::Vint)?;
-        if el.id == ID_VOID {
+        if el.id == ID_VOID || freed.contains(&el.offset) {
             let start = run.map_or(el.offset, |r| r.0);
             run = Some((start, el.end));
             continue;
@@ -314,7 +345,7 @@ fn place_insert(file: &MkvFile, ins: &Insert, taken: &[Op]) -> Result<(mkv::Clus
     if !free(at, at) && taken.iter().any(|o| o.start < at && at < o.end) {
         return Err(Error::Unsupported("insertion point overlaps another change; save it separately"));
     }
-    Ok((cluster, Slot { start: at, end: at, bytes: group }))
+    Ok((cluster, Slot { start: at, end: at, bytes: group, used: 0 }))
 }
 
 /// New position of old absolute offset `x` once all ops are applied.
@@ -400,14 +431,16 @@ pub fn plan_full(
 
     // --- A0. deletions ----------------------------------------------------------------------
     let cue_void_ops = if deletes.is_empty() { Vec::new() } else { cue_voids(file, deletes)? };
+    // Without compaction, the deleted lines become Voids further down, once the new lines have
+    // had a chance to take their place.
+    let mut freed = HashSet::new();
     for d in deletes {
         let c = &d.container;
-        let len = c.end - c.offset;
         if opts.compact_deletions {
             ops.push(Op { start: c.offset, end: c.end, bytes: Vec::new() });
-            *cluster_delta.entry(d.cluster.offset).or_default() -= len as i64;
+            *cluster_delta.entry(d.cluster.offset).or_default() -= (c.end - c.offset) as i64;
         } else {
-            ops.push(Op { start: c.offset, end: c.end, bytes: void_bytes(len as usize)? });
+            freed.insert(c.offset);
         }
     }
 
@@ -447,14 +480,27 @@ pub fn plan_full(
     // --- A2. new lines --------------------------------------------------------------------
     let mut ordered: Vec<&Insert> = inserts.iter().collect();
     ordered.sort_by_key(|i| i.timestamp);
+    let mut filled = HashMap::new();
     for ins in ordered {
-        let (cluster, slot) = place_insert(file, ins, &ops)?;
+        let (cluster, slot) = place_insert(file, ins, &ops, &freed, &filled)?;
         let delta = slot.bytes.len() as i64 - (slot.end - slot.start) as i64;
         if delta != 0 {
             grown += 1;
             *cluster_delta.entry(cluster.header.offset).or_default() += delta;
         }
+        if slot.used > 0 && filled.insert(slot.start, slot.used).is_some() {
+            // The area already holds a new line: replace what was planned for it.
+            ops.retain(|o| (o.start, o.end) != (slot.start, slot.end));
+        }
         ops.push(Op { start: slot.start, end: slot.end, bytes: slot.bytes });
+    }
+
+    // --- A3. deleted lines that no new line has replaced -----------------------------------
+    for d in deletes {
+        let c = &d.container;
+        if freed.contains(&c.offset) && !ops.iter().any(|o| o.start <= c.offset && c.end <= o.end) {
+            ops.push(Op { start: c.offset, end: c.end, bytes: void_bytes((c.end - c.offset) as usize)? });
+        }
     }
 
     // --- B. cluster / segment sizes (only if something changed length) ---------------------

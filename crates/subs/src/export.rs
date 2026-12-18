@@ -1,6 +1,6 @@
 //! Export of a track to a standalone subtitle file (`.srt`, `.ass`, `.ssa`, `.vtt`), always in UTF-8.
 
-use crate::{block_text, decode, editable_kind, Cue, Error};
+use crate::{block_text, decode, editable_kind, prefix_len, text_kind, Cue, Error};
 use encoding_rs::Encoding;
 use mkv::{MkvFile, Track};
 use std::{
@@ -25,7 +25,35 @@ pub fn export_extension(codec_id: &str) -> Option<&'static str> {
 
 /// Builds the content of the subtitle file from `cues` (in time order), pending edits included.
 /// `enc` is the encoding the cues were decoded with.
+/// A line as `export_lines` needs it: one from the file, or one not saved yet.
+pub struct ExportLine {
+    pub start_ms: i64,
+    pub duration_ms: Option<i64>,
+    /// The block's bytes before the text (ASS fields).
+    pub prefix: Vec<u8>,
+    pub text: String,
+}
+
+impl From<&Cue> for ExportLine {
+    fn from(c: &Cue) -> Self {
+        Self { start_ms: c.start_ms, duration_ms: c.duration_ms, prefix: c.prefix.clone(), text: c.text.clone() }
+    }
+}
+
+impl ExportLine {
+    /// The export view of a line that `new_line` built.
+    pub fn unsaved(track: &Track, line: &edit::Insert, start_ms: i64, end_ms: i64, text: &str) -> Self {
+        let prefix = text_kind(&track.codec_id).map_or(0, |kind| prefix_len(kind, &line.data));
+        Self { start_ms, duration_ms: Some(end_ms - start_ms), prefix: line.data[..prefix].to_vec(), text: text.into() }
+    }
+}
+
 pub fn export(file: &MkvFile, track: &Track, cues: &[Cue], enc: &'static Encoding) -> Result<String, Error> {
+    export_lines(file, track, &cues.iter().map(ExportLine::from).collect::<Vec<_>>(), enc)
+}
+
+/// Like `export`, for `lines` in time order.
+pub fn export_lines(file: &MkvFile, track: &Track, cues: &[ExportLine], enc: &'static Encoding) -> Result<String, Error> {
     editable_kind(track)?;
     let format = export_extension(&track.codec_id).ok_or(Error::NotText(track.number))?;
     let header = track.codec_private.map_or_else(String::new, |(at, len)| {
@@ -65,7 +93,7 @@ fn header_text(bytes: &[u8], enc: &'static Encoding) -> String {
     text.trim_start_matches('\u{feff}').trim_end_matches('\0').replace("\r\n", "\n").trim_end().to_string()
 }
 
-fn end_ms(cues: &[Cue], i: usize) -> i64 {
+fn end_ms(cues: &[ExportLine], i: usize) -> i64 {
     let start = cues[i].start_ms;
     match cues[i].duration_ms {
         Some(d) => start + d,
@@ -93,7 +121,7 @@ fn without_empty_lines(text: &str) -> String {
     text.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-fn srt(cues: &[Cue]) -> String {
+fn srt(cues: &[ExportLine]) -> String {
     let mut out = String::new();
     for (i, c) in cues.iter().enumerate() {
         let (start, end) = (stamp(c.start_ms, ','), stamp(end_ms(cues, i), ','));
@@ -102,7 +130,7 @@ fn srt(cues: &[Cue]) -> String {
     out
 }
 
-fn vtt(header: &str, cues: &[Cue]) -> String {
+fn vtt(header: &str, cues: &[ExportLine]) -> String {
     let mut out = match header {
         "" => "WEBVTT".to_string(),
         h if h.starts_with("WEBVTT") => h.to_string(),
@@ -118,7 +146,7 @@ fn vtt(header: &str, cues: &[Cue]) -> String {
 
 /// A block stores `ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text`: the times come
 /// from the container and ReadOrder gives the order of the lines in the original script.
-fn ass(header: &str, cues: &[Cue], ssa: bool, enc: &'static Encoding) -> String {
+fn ass(header: &str, cues: &[ExportLine], ssa: bool, enc: &'static Encoding) -> String {
     let mut events: Vec<(u64, String)> = cues
         .iter()
         .enumerate()
