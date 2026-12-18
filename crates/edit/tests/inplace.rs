@@ -1,6 +1,6 @@
 use edit::{apply, commit_rewrite, journal_path, plan, recover, tail_path, write_journal, Edit, Level, Recovery};
-use std::io::{Seek, SeekFrom, Write};
 use mkv::MkvFile;
+use std::io::{Seek, SeekFrom, Write};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -22,7 +22,10 @@ fn texts(path: &Path, track: u64) -> Vec<String> {
     let mut v: Vec<_> = f.subtitle_blocks(track).unwrap();
     v.sort_by_key(|b| b.timestamp);
     v.iter()
-        .map(|b| String::from_utf8(f.bytes()[b.text_offset as usize..(b.text_offset + b.text_len) as usize].to_vec()).unwrap())
+        .map(|b| {
+            String::from_utf8(f.bytes()[b.text_offset as usize..(b.text_offset + b.text_len) as usize].to_vec())
+                .unwrap()
+        })
         .collect()
 }
 
@@ -130,7 +133,8 @@ fn max_data_len_is_exact_boundary() {
     assert!(plan(&f, &[too_big], false).is_err());
 }
 
-const LONG: &str = "A line much longer than the original one, with accents éàç, and even a little more text after that.";
+const LONG: &str =
+    "A line much longer than the original one, with accents éàç, and even a little more text after that.";
 
 fn assert_index_ok(path: &Path) {
     let f = MkvFile::open(path).unwrap();
@@ -323,7 +327,8 @@ fn delete_every_line_then_edit_others_with_crc_file() {
     let path = copy_to_tmp("crc.mkv", "del_crc.mkv");
     for compact in [false, true] {
         let (f, blk) = delete_of(&path, SRT, 0);
-        let p = edit::plan_with(&f, &[], &[blk], edit::Options { allow_rewrite: true, compact_deletions: compact }).unwrap();
+        let p = edit::plan_with(&f, &[], &[blk], edit::Options { allow_rewrite: true, compact_deletions: compact })
+            .unwrap();
         drop(f);
         apply(&path, &p).unwrap();
         assert_index_ok(&path);
@@ -344,7 +349,8 @@ fn delete_and_edit_in_one_save() {
     let mut b = f.subtitle_blocks(SRT).unwrap();
     b.sort_by_key(|b| b.timestamp);
     let edits = vec![Edit { block: b[2], new_data: LONG.as_bytes().to_vec() }];
-    let p = edit::plan_with(&f, &edits, &[b[0]], edit::Options { allow_rewrite: true, compact_deletions: true }).unwrap();
+    let p =
+        edit::plan_with(&f, &edits, &[b[0]], edit::Options { allow_rewrite: true, compact_deletions: true }).unwrap();
     drop(f);
     apply(&path, &p).unwrap();
     assert_index_ok(&path);
@@ -631,7 +637,13 @@ fn timed(path: &Path, track: u64) -> Vec<(i64, u64, String)> {
     let f = MkvFile::open(path).unwrap();
     let mut blocks = f.subtitle_blocks(track).unwrap();
     blocks.sort_by_key(|b| b.timestamp);
-    blocks.iter().map(|b| b.timestamp).zip(blocks.iter().map(|b| b.duration.unwrap())).zip(texts(path, track)).map(|((s, d), t)| (s, d, t)).collect()
+    blocks
+        .iter()
+        .map(|b| b.timestamp)
+        .zip(blocks.iter().map(|b| b.duration.unwrap()))
+        .zip(texts(path, track))
+        .map(|((s, d), t)| (s, d, t))
+        .collect()
 }
 
 fn line_of(f: &MkvFile, idx: usize) -> mkv::SubtitleBlock {
@@ -641,11 +653,19 @@ fn line_of(f: &MkvFile, idx: usize) -> mkv::SubtitleBlock {
 }
 
 /// Gives line `idx` of the SRT track new times and writes the result; returns how.
-fn retime(path: &Path, idx: usize, timestamp: i64, duration: u64, text: Option<&str>, opts: edit::Options) -> Result<edit::Plan, edit::Error> {
+fn retime(
+    path: &Path,
+    idx: usize,
+    timestamp: i64,
+    duration: u64,
+    text: Option<&str>,
+    opts: edit::Options,
+) -> Result<edit::Plan, edit::Error> {
     let f = MkvFile::open(path).unwrap();
     let block = line_of(&f, idx);
     let edits: Vec<Edit> = text.map(|t| Edit { block, new_data: t.as_bytes().to_vec() }).into_iter().collect();
-    let p = edit::plan_retimed(&f, &edits, &[], &[], &[edit::Retime { block, timestamp, duration: Some(duration) }], opts)?;
+    let p =
+        edit::plan_retimed(&f, &edits, &[], &[], &[edit::Retime { block, timestamp, duration: Some(duration) }], opts)?;
     drop(f);
     apply(path, &p).unwrap();
     Ok(p)
@@ -685,7 +705,8 @@ fn a_shift_and_a_new_text_are_written_together() {
 
 #[test]
 fn a_line_moved_far_is_written_at_its_new_place() {
-    for (name, idx, to) in [("sample.mkv", 0, 6000), ("sample.mkv", 2, 100), ("crc.mkv", 0, 6000), ("crc.mkv", 2, 100)] {
+    for (name, idx, to) in [("sample.mkv", 0, 6000), ("sample.mkv", 2, 100), ("crc.mkv", 0, 6000), ("crc.mkv", 2, 100)]
+    {
         let path = copy_to_tmp(name, &format!("retime_move_{to}_{name}"));
         let original = timed(&path, SRT);
         let video_and_ass = texts(&path, 4);

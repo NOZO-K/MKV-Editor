@@ -60,9 +60,12 @@ pub fn apply_style(ctx: &egui::Context) {
         style.spacing.item_spacing = vec2(8.0, 6.0);
         style.spacing.button_padding = vec2(10.0, 4.0);
         style.spacing.interact_size.y = 28.0;
-        for (name, size) in
-            [(TextStyle::Body, 14.0), (TextStyle::Button, 14.0), (TextStyle::Monospace, 13.0), (TextStyle::Heading, 20.0)]
-        {
+        for (name, size) in [
+            (TextStyle::Body, 14.0),
+            (TextStyle::Button, 14.0),
+            (TextStyle::Monospace, 13.0),
+            (TextStyle::Heading, 20.0),
+        ] {
             if let Some(font) = style.text_styles.get_mut(&name) {
                 font.size = size;
             }
@@ -687,7 +690,8 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
             return;
         }
         let before = cue.text.clone();
-        let edit = egui::TextEdit::multiline(&mut cue.text).id_salt(("cue", i)).desired_rows(2).desired_width(cx.text_width);
+        let edit =
+            egui::TextEdit::multiline(&mut cue.text).id_salt(("cue", i)).desired_rows(2).desired_width(cx.text_width);
         let response = text_field(ui, cx, Row::Cue(i), edit);
         name(&response, egui::Role::TextInput, line(lang.text_line()));
         if response.changed() {
@@ -743,7 +747,13 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
 }
 
 /// The start and end of a line, one above the other.
-fn time_fields(ui: &mut egui::Ui, salt: impl egui::AsIdSalt + Copy, times: &mut Times, valid: bool, labels: [String; 2]) {
+fn time_fields(
+    ui: &mut egui::Ui,
+    salt: impl egui::AsIdSalt + Copy,
+    times: &mut Times,
+    valid: bool,
+    labels: [String; 2],
+) {
     let danger = colors(ui).danger;
     cell(ui, TIME_W, ROW_H, Layout::top_down(Align::Min), |ui| {
         ui.spacing_mut().interact_size.y = 22.0;

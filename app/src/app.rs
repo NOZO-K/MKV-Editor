@@ -243,7 +243,14 @@ pub struct Search {
 
 impl Default for Search {
     fn default() -> Self {
-        Self { open: false, query: String::new(), replacement: String::new(), case_sensitive: false, filter: true, focus: false }
+        Self {
+            open: false,
+            query: String::new(),
+            replacement: String::new(),
+            case_sensitive: false,
+            filter: true,
+            focus: false,
+        }
     }
 }
 
@@ -419,8 +426,7 @@ impl App {
             history: History::default(),
             preview: None,
         });
-        let skipped = (encoded > 0)
-            .then(|| fill(self.lang.skipped_tracks(), &[("n", &encoded)]));
+        let skipped = (encoded > 0).then(|| fill(self.lang.skipped_tracks(), &[("n", &encoded)]));
         let notice = note.map(str::to_string).or(skipped).map(|n| (false, n));
         self.status = None;
         // `requested` is set when reloading after a write: the encoding must not change then.
@@ -561,7 +567,11 @@ impl App {
         };
         for (i, cue) in l.cues.iter_mut().enumerate().filter(|(i, _)| !l.deleted[*i]) {
             if let Some(text) = replace(&cue.text) {
-                changes.push(Change::Text { cue: i, before: std::mem::replace(&mut cue.text, text), after: cue.text.clone() });
+                changes.push(Change::Text {
+                    cue: i,
+                    before: std::mem::replace(&mut cue.text, text),
+                    after: cue.text.clone(),
+                });
             }
         }
         for draft in &mut l.drafts {
@@ -622,12 +632,10 @@ impl App {
         }
         let Some(l) = self.loaded.as_mut() else { return };
         let ticked: Vec<usize> = (0..l.cues.len()).filter(|&i| l.selected[i]).collect();
-        let row = after
-            .or(self.current.filter(|r| l.visible.contains(r)))
-            .or(match ticked[..] {
-                [i] => Some(Row::Cue(i)),
-                _ => l.visible.last().copied(),
-            });
+        let row = after.or(self.current.filter(|r| l.visible.contains(r))).or(match ticked[..] {
+            [i] => Some(Row::Cue(i)),
+            _ => l.visible.last().copied(),
+        });
         let (anchor, order, start) = match row {
             Some(Row::Cue(i)) => {
                 let first = l.drafts.iter().filter(|d| d.after == Some(i)).map(|d| d.order).min_by(f64::total_cmp);
@@ -786,7 +794,8 @@ impl App {
             let note = match l.new_times(lang).and_then(|times| Ok((times, l.new_lines(lang)?))) {
                 Err((_, note)) => note,
                 Ok((times, new_lines)) => {
-                    let changes = worker::Changes { cues: &l.cues, times: &times, delete: &l.deleted, new_lines: &new_lines };
+                    let changes =
+                        worker::Changes { cues: &l.cues, times: &times, delete: &l.deleted, new_lines: &new_lines };
                     let planned = worker::plan(file, l.track, &changes, &self.enc_name, true, lang);
                     describe(lang, planned, l.counts())
                 }

@@ -111,7 +111,7 @@ mod tests {
                 galley.rows[0].glyphs[0].uv_rect
             };
             let missing_box = drawn('\u{10fffd}'); // a private-use character no font holds
-            // Ideographs, kana and full-width punctuation: what only these fonts provide.
+                                                   // Ideographs, kana and full-width punctuation: what only these fonts provide.
             let cjk = |c: &char| matches!(c, '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}');
             let missing: String = lang
                 .all_texts()

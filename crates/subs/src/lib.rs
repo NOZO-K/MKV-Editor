@@ -27,8 +27,21 @@ pub enum Error {
 
 /// Encodings offered for display/saving (WHATWG names; note ISO-8859-1 maps to windows-1252).
 pub const ENCODINGS: &[&str] = &[
-    "UTF-8", "windows-1252", "ISO-8859-2", "ISO-8859-15", "windows-1250", "windows-1251", "windows-1253",
-    "windows-1254", "windows-1256", "KOI8-R", "Shift_JIS", "EUC-JP", "GBK", "Big5", "EUC-KR",
+    "UTF-8",
+    "windows-1252",
+    "ISO-8859-2",
+    "ISO-8859-15",
+    "windows-1250",
+    "windows-1251",
+    "windows-1253",
+    "windows-1254",
+    "windows-1256",
+    "KOI8-R",
+    "Shift_JIS",
+    "EUC-JP",
+    "GBK",
+    "Big5",
+    "EUC-KR",
 ];
 
 pub fn encoding_by_name(name: &str) -> &'static Encoding {
@@ -256,8 +269,11 @@ pub fn new_line(
         data.extend(style);
         data.extend_from_slice(b",,0,0,0,,");
     }
-    let body = encode(&block_text(text, kind == TextKind::Ass), enc)
-        .map_err(|ch| Error::Unmappable { index: 0, ch, encoding: enc.name() })?;
+    let body = encode(&block_text(text, kind == TextKind::Ass), enc).map_err(|ch| Error::Unmappable {
+        index: 0,
+        ch,
+        encoding: enc.name(),
+    })?;
     data.extend(body);
     Ok(edit::Insert {
         track: track.number,

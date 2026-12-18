@@ -29,7 +29,10 @@ fn texts(path: &Path) -> Vec<String> {
     blocks.sort_by_key(|b| b.timestamp);
     blocks
         .iter()
-        .map(|b| String::from_utf8_lossy(&f.bytes()[b.text_offset as usize..(b.text_offset + b.text_len) as usize]).into_owned())
+        .map(|b| {
+            String::from_utf8_lossy(&f.bytes()[b.text_offset as usize..(b.text_offset + b.text_len) as usize])
+                .into_owned()
+        })
         .collect()
 }
 
@@ -493,13 +496,24 @@ fn the_toolbar_fits_the_smallest_window_in_every_language() {
         h.run_steps(3);
         let delete = fill(lang.delete_n(), &[("n", &0)]);
         let labels = [
-            lang.open(), lang.undo(), lang.redo(), lang.add_line(), &delete, lang.search(), lang.export(), lang.discard(),
+            lang.open(),
+            lang.undo(),
+            lang.redo(),
+            lang.add_line(),
+            &delete,
+            lang.search(),
+            lang.export(),
+            lang.discard(),
             lang.save(),
         ];
         let mut right = 0.0;
         for label in labels {
             let rect = h.get_by_label(label).rect();
-            assert!(rect.left() >= right, "{lang:?}: {label} overlaps the button before it ({} < {right})", rect.left());
+            assert!(
+                rect.left() >= right,
+                "{lang:?}: {label} overlaps the button before it ({} < {right})",
+                rect.left()
+            );
             right = rect.right();
         }
         assert!(right <= width, "{lang:?}: {right} is off the window");
@@ -531,7 +545,8 @@ fn the_language_is_chosen_in_the_window_and_remembered() {
 /// (start, duration) of every subtitle line of the file, in time order.
 fn times(path: &Path) -> Vec<(i64, u64)> {
     let f = MkvFile::open(path).unwrap();
-    let mut times: Vec<_> = f.subtitle_blocks(SRT).unwrap().iter().map(|b| (b.timestamp, b.duration.unwrap())).collect();
+    let mut times: Vec<_> =
+        f.subtitle_blocks(SRT).unwrap().iter().map(|b| (b.timestamp, b.duration.unwrap())).collect();
     times.sort_unstable();
     times
 }

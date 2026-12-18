@@ -53,12 +53,17 @@ pub fn export(file: &MkvFile, track: &Track, cues: &[Cue], enc: &'static Encodin
 }
 
 /// Like `export`, for `lines` in time order.
-pub fn export_lines(file: &MkvFile, track: &Track, cues: &[ExportLine], enc: &'static Encoding) -> Result<String, Error> {
+pub fn export_lines(
+    file: &MkvFile,
+    track: &Track,
+    cues: &[ExportLine],
+    enc: &'static Encoding,
+) -> Result<String, Error> {
     editable_kind(track)?;
     let format = export_extension(&track.codec_id).ok_or(Error::NotText(track.number))?;
-    let header = track.codec_private.map_or_else(String::new, |(at, len)| {
-        header_text(&file.bytes()[at as usize..(at + len) as usize], enc)
-    });
+    let header = track
+        .codec_private
+        .map_or_else(String::new, |(at, len)| header_text(&file.bytes()[at as usize..(at + len) as usize], enc));
     Ok(match format {
         "srt" => srt(cues),
         "vtt" => vtt(&header, cues),

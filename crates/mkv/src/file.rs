@@ -92,19 +92,13 @@ impl MkvFile {
         if head.id != ids::EBML {
             return Err(Error::NotMkv);
         }
-        let is_mkv = children(buf, head.data_offset(), head.end)
-            .filter_map(Result::ok)
-            .any(|h| {
-                h.id == ids::DOCTYPE
-                    && matches!(&buf[h.data_offset() as usize..h.end as usize], b"matroska" | b"webm")
-            });
+        let is_mkv = children(buf, head.data_offset(), head.end).filter_map(Result::ok).any(|h| {
+            h.id == ids::DOCTYPE && matches!(&buf[h.data_offset() as usize..h.end as usize], b"matroska" | b"webm")
+        });
         if !is_mkv {
             return Err(Error::NotMkv);
         }
-        let segment = top
-            .filter_map(Result::ok)
-            .find(|h| h.id == ids::SEGMENT)
-            .ok_or(Error::NoSegment)?;
+        let segment = top.filter_map(Result::ok).find(|h| h.id == ids::SEGMENT).ok_or(Error::NoSegment)?;
 
         let mut tracks = Vec::new();
         let mut clusters = Vec::new();
@@ -201,16 +195,8 @@ impl MkvFile {
 
 /// A Cluster of unknown size (live recordings) stops where the next Segment-level element starts.
 fn unknown_cluster_end(buf: &[u8], cluster: &Header) -> Result<u64, Error> {
-    const SEGMENT_LEVEL: [u32; 8] = [
-        ids::CLUSTERS,
-        ids::CUES,
-        ids::TAGS,
-        ids::SEEK_HEAD,
-        ids::INFO,
-        ids::TRACKS,
-        ids::CHAPTERS,
-        ids::ATTACHMENTS,
-    ];
+    const SEGMENT_LEVEL: [u32; 8] =
+        [ids::CLUSTERS, ids::CUES, ids::TAGS, ids::SEEK_HEAD, ids::INFO, ids::TRACKS, ids::CHAPTERS, ids::ATTACHMENTS];
     let mut pos = cluster.data_offset();
     while pos < cluster.end {
         let child = read_header(buf, pos, cluster.end)?;
