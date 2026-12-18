@@ -24,12 +24,25 @@ A multi-GB video does not have to be copied: only the few bytes of the edited li
 7. [Supported files](#supported-files)
 8. [Project structure](#project-structure)
 9. [Tests](#tests)
-10. [License](#license)
+10. [Releases](#releases)
+11. [License](#license)
 
 ---
 
 ## Installation
 
+### Download
+Each version on the [Releases page](https://github.com/NOZO-K/MKV-Editor/releases) has one archive
+per system, holding `mkv-editor` and `mkvsub`; `SHA256SUMS` lets you check what you downloaded.
+The programs are not signed with a paid certificate, so the system warns about them:
+
+| System | Archive | First launch |
+|---|---|---|
+| macOS (Apple silicon and Intel) | `…-macos-universal.tar.gz` | In the extracted folder: `xattr -d com.apple.quarantine mkv-editor mkvsub` |
+| Windows (x86-64) | `…-windows-x86_64.zip` | **More info** → **Run anyway** |
+| Linux (x86-64, Ubuntu 24.04 or as recent) | `…-linux-x86_64.tar.gz` | No warning |
+
+### From source
 Install the `mkv-editor` command (once, and again after each update):
 
 ```bash
@@ -304,6 +317,31 @@ which must report an error and never crash. For a longer campaign (slow, each wr
 ```bash
 ROBUSTNESS_ITERS=2500 cargo test -p subs --test robustness
 ```
+
+---
+
+## Releases
+
+The version is written in one place, [`Cargo.toml`](Cargo.toml), and shared by every crate. What
+each version changes is listed in the [changelog](CHANGELOG.md): add a line under *Unreleased* with
+each change a user would notice.
+
+To publish a version:
+
+1. On a branch, run `scripts/release.sh prepare 0.2.0`: it sets the version and dates the changelog
+   entries. Commit, open a pull request, merge it.
+2. Tag the merged commit and push the tag:
+
+```bash
+git switch main && git pull
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The [Release workflow](.github/workflows/release.yml) then checks that the tag, the version and the
+changelog agree and that the commit is on `main`, runs the tests, builds the programs on the three
+systems and publishes them with the changelog entry as notes. A published version is never
+replaced. To try the builds without publishing anything, run the workflow by hand from the
+*Actions* tab.
 
 ---
 

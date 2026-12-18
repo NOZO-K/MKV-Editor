@@ -4,3 +4,6 @@
 # Fichiers temporaires créés pendant une écriture dans un .mkv
 *.mkvsub-journal
 *.mkvsub-tail
+
+# Archives built by scripts/package.sh
+/dist
