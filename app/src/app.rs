@@ -1,9 +1,15 @@
 //! Application state and actions (file loading, selection, search, saving, closing).
 
-use crate::{search, worker};
+use crate::{
+    history::{Change, History},
+    search, worker,
+};
 use eframe::egui;
 use mkv::MkvFile;
-use std::path::{Path, PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 use subs::Cue;
 
 pub struct Loaded {
@@ -23,6 +29,8 @@ pub struct Loaded {
     /// Indices of the rows shown (all of them unless the search filter is active). Only
     /// recomputed when the search changes, so a line does not vanish while being typed in.
     pub visible: Vec<usize>,
+    /// Undo / redo of the pending changes of this track.
+    pub history: History,
 }
 
 pub struct Search {
@@ -76,6 +84,8 @@ pub struct App {
     pub status: Option<(bool, String)>,
     /// Row (position in `visible`) the list must scroll to.
     pub scroll_to: Option<usize>,
+    /// Rows drawn during the last frame.
+    pub shown_rows: Range<usize>,
     pending: Option<Pending>,
     quit_after_save: bool,
     /// The user chose to quit: let the next close request through.
@@ -94,6 +104,7 @@ impl Default for App {
             dialog: None,
             status: None,
             scroll_to: None,
+            shown_rows: 0..0,
             pending: None,
             quit_after_save: false,
             allow_close: false,
@@ -173,6 +184,7 @@ impl App {
             selected: vec![],
             anchor: None,
             visible: vec![],
+            history: History::default(),
         });
         let skipped = (encoded > 0)
             .then(|| format!("{encoded} compressed or encrypted subtitle track(s) are not shown: editing them is not supported."));
@@ -237,6 +249,7 @@ impl App {
                 l.anchor = None;
                 l.cues = cues;
                 l.track = track;
+                l.history = History::default();
                 self.refresh_filter();
             }
             Err(e) => self.error(format!("Could not read the subtitles: {e}")),
@@ -293,14 +306,16 @@ impl App {
         let s = &self.search;
         let Some(l) = self.loaded.as_mut() else { return };
         let (mut hits, mut lines) = (0, 0);
-        for cue in &mut l.cues {
+        let mut changes = Vec::new();
+        for (i, cue) in l.cues.iter_mut().enumerate() {
             let (text, n) = search::replace_all(&cue.text, &s.query, &s.replacement, s.case_sensitive);
             if n > 0 {
-                cue.text = text;
+                changes.push(Change { cue: i, before: std::mem::replace(&mut cue.text, text), after: cue.text.clone() });
                 hits += n;
                 lines += 1;
             }
         }
+        l.history.record(changes, None);
         // The filtered list is left as it is, so the replaced lines stay visible for review.
         self.status = Some((false, format!("{hits} replacement(s) in {lines} line(s) — not saved yet.")));
     }
@@ -352,17 +367,47 @@ impl App {
 
     // ------------------------------------------------------------------ editing
 
+    /// Restores every line to what is in the file. This can be undone too.
     pub fn revert(&mut self) {
-        if let Some(l) = self.loaded.as_mut() {
-            for c in &mut l.cues {
-                c.text = c.original.clone();
-            }
+        let Some(l) = self.loaded.as_mut() else { return };
+        let mut changes = Vec::new();
+        for (i, cue) in l.cues.iter_mut().enumerate().filter(|(_, c)| c.is_modified()) {
+            let before = std::mem::replace(&mut cue.text, cue.original.clone());
+            changes.push(Change { cue: i, before, after: cue.text.clone() });
         }
+        l.history.record(changes, None);
         self.status = None;
         self.refresh_filter();
     }
 
-    /// A blank "add line" form, placed right after the ticked line, or else after the last one.
+    // ------------------------------------------------------------------ undo / redo
+
+    pub fn undo(&mut self) {
+        let Some(l) = self.loaded.as_mut() else { return };
+        if let Some(touched) = l.history.undo(&mut l.cues) {
+            self.reveal(&touched, "Undone");
+        }
+    }
+
+    pub fn redo(&mut self) {
+        let Some(l) = self.loaded.as_mut() else { return };
+        if let Some(touched) = l.history.redo(&mut l.cues) {
+            self.reveal(&touched, "Redone");
+        }
+    }
+
+    /// Reports an undo / redo and brings the first line it touched into view.
+    fn reveal(&mut self, touched: &[usize], done: &str) {
+        let Some(l) = self.loaded.as_ref() else { return };
+        let what = match touched {
+            [i] => format!("line {}", l.cues[*i].index),
+            _ => format!("{} lines", touched.len()),
+        };
+        let row = touched.first().and_then(|i| l.visible.iter().position(|v| v == i));
+        self.scroll_to = row.filter(|r| !self.shown_rows.contains(r));
+        self.status = Some((false, format!("{done}: {what}.")));
+    }
+
     pub fn new_add_form(&self) -> AddForm {
         let start = self.loaded.as_ref().map_or(0, |l| {
             let ticked: Vec<usize> = (0..l.cues.len()).filter(|&i| l.selected[i]).collect();

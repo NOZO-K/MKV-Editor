@@ -1,6 +1,7 @@
 //! Minimal drag & drop GUI: drop a .mkv file, view/edit its text subtitles in place.
 
 mod app;
+mod history;
 mod search;
 mod ui;
 #[cfg(test)]

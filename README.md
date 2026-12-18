@@ -74,10 +74,17 @@ flowchart LR
 | ➕ Add a line | **➕ Add line** → start, end (`h:mm:ss.mmm`), text | Immediately, on confirm |
 | 🗑 Delete lines | Tick the lines → **🗑 Delete (N)** | Immediately, on confirm |
 | 📤 Export | **📤 Export…** → `.srt` / `.ass` / `.ssa` / `.vtt` | Separate file, the .mkv is untouched |
+| ↶ Undo / redo | **↶ Undo** / **↷ Redo** → pending changes only | Nothing is written |
 
 ### ✏️ Editing and 🔍 search
 - *Replace all* applies to every matching line, **ASS tags included**.
 - Replacements and edits stay pending until you save.
+
+### ↶ Undo / redo
+- Covers what is **not written yet**: typing, *Replace all* and *Revert changes*.
+- Keystrokes on one line are undone together, up to a pause of one second.
+- Adding and deleting lines are written immediately and **cannot** be undone.
+- The history is cleared once the file is saved.
 
 ### ➕ Adding a line
 - The line goes into the Cluster that covers its start time.
@@ -112,6 +119,8 @@ flowchart LR
 |---|---|---|
 | Open a file | **⌘O** | **Ctrl+O** |
 | Save | **⌘S** | **Ctrl+S** |
+| Undo | **⌘Z** | **Ctrl+Z** |
+| Redo | **⌘⇧Z** or **⌘Y** | **Ctrl+Shift+Z** or **Ctrl+Y** |
 | Search / replace | **⌘F** | **Ctrl+F** |
 | Close the search bar or a dialog | **Esc** | **Esc** |
 | Quit (asks for confirmation if changes are pending) | **⌘Q** | **Ctrl+Q** |

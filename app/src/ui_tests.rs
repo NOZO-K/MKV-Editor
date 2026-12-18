@@ -334,3 +334,49 @@ fn legacy_encoding_is_applied_when_opening() {
     assert_eq!(h.state().enc_name, "windows-1252");
     assert!(h.state().loaded.as_ref().unwrap().cues[0].text.starts_with("Où étiez"));
 }
+
+fn line(h: &Harness<'static, App>, row: usize) -> String {
+    h.state().loaded.as_ref().unwrap().cues[row].text.clone()
+}
+
+#[test]
+fn typing_can_be_undone_and_redone_with_the_keyboard() {
+    let mut h = harness(&fixture("undo_typing"));
+    // The text field and the node inside it both carry the value.
+    h.get_all_by_value("Hello world").next().unwrap().focus();
+    h.run_steps(2);
+    for piece in ["a", "b"] {
+        h.get_all_by_value(&line(&h, 0)).next().unwrap().type_text(piece);
+        h.run_steps(2);
+    }
+    let typed = line(&h, 0);
+    assert_eq!(typed.len(), "Hello world".len() + 2);
+
+    shortcut(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(line(&h, 0), "Hello world", "quick keystrokes are undone together");
+    assert!(!h.state().dirty());
+    shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    assert_eq!(line(&h, 0), typed);
+    shortcut(&mut h, Modifiers::COMMAND, Key::Z);
+    shortcut(&mut h, Modifiers::COMMAND, Key::Y);
+    assert_eq!(line(&h, 0), typed);
+}
+
+#[test]
+fn replace_all_and_revert_can_be_undone() {
+    let mut h = harness(&fixture("undo_replace"));
+    shortcut(&mut h, Modifiers::COMMAND, Key::F);
+    h.get_by_label("Find").type_text("Hello");
+    h.run_steps(3);
+    h.state_mut().search.replacement = "Howdy".into();
+    h.run_steps(2);
+    click(&mut h, "Replace all");
+    assert_eq!(line(&h, 0), "Howdy world");
+    click(&mut h, "↶ Undo");
+    assert_eq!(line(&h, 0), "Hello world");
+    click(&mut h, "↷ Redo");
+    click(&mut h, "Revert changes");
+    assert_eq!(line(&h, 0), "Hello world");
+    click(&mut h, "↶ Undo");
+    assert_eq!(line(&h, 0), "Howdy world");
+}

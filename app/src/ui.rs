@@ -1,6 +1,9 @@
 //! Widgets: toolbar, search bar, line list and dialogs.
 
-use crate::app::{AddForm, App, Dialog};
+use crate::{
+    app::{AddForm, App, Dialog},
+    history::Change,
+};
 use eframe::egui::{self, Color32, Key, Modifiers};
 
 const RED: Color32 = Color32::from_rgb(220, 70, 60);
@@ -8,6 +11,8 @@ const GREEN: Color32 = Color32::from_rgb(70, 160, 90);
 const ORANGE: Color32 = Color32::from_rgb(230, 150, 40);
 const ROW_H: f32 = 46.0;
 const ALLOW_REWRITE: &str = "Allow shifting the end of the file";
+const FIND_ID: &str = "find_field";
+const REPLACE_ID: &str = "replace_field";
 
 /// Gives a widget without visible text a name (screen readers, UI tests).
 fn name(response: &egui::Response, kind: egui::WidgetType, label: String) {
@@ -42,12 +47,24 @@ fn shortcut_label(key: &str) -> String {
 
 /// Keyboard shortcuts (`COMMAND` is ⌘ on macOS, Ctrl elsewhere).
 fn shortcuts(app: &mut App, ctx: &egui::Context) {
+    // The search fields keep their own text undo.
+    let in_search_field = ctx
+        .memory(|m| m.focused())
+        .is_some_and(|id| id == egui::Id::new(FIND_ID) || id == egui::Id::new(REPLACE_ID));
     let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
     if pressed(Modifiers::COMMAND, Key::Q) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
     if app.saving() || app.dialog.is_some() {
         return;
+    }
+    if !in_search_field {
+        // Redo first: a shortcut without Shift also matches when Shift is held.
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
+            app.redo();
+        } else if pressed(Modifiers::COMMAND, Key::Z) {
+            app.undo();
+        }
     }
     if pressed(Modifiers::COMMAND, Key::S) {
         app.save(ctx);
@@ -167,6 +184,14 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
         ui.separator();
         ui.checkbox(&mut app.allow_rewrite, ALLOW_REWRITE)
             .on_hover_text("A text longer than the available room stays where it is in the file: everything after it is shifted\nand sizes / indexes (SeekHead, Cues, CRC) are updated.\nThe file is not remuxed, but its end is rewritten: this can take a while on a large file\n(the amount is shown if the save is refused). A temporary file of that size is created next to it.");
+        let (can_undo, can_redo) = app.loaded.as_ref().map_or((false, false), |l| (l.history.can_undo(), l.history.can_redo()));
+        if ui.add_enabled(can_undo, egui::Button::new("↶ Undo")).on_hover_text(shortcut_label("Z")).clicked() {
+            app.undo();
+        }
+        let redo_keys = format!("{} or {}", shortcut_label("Shift+Z"), shortcut_label("Y"));
+        if ui.add_enabled(can_redo, egui::Button::new("↷ Redo")).on_hover_text(redo_keys).clicked() {
+            app.redo();
+        }
         if ui.add_enabled(dirty, egui::Button::new("Revert changes")).clicked() {
             app.revert();
         }
@@ -202,7 +227,7 @@ fn search_bar(app: &mut App, ui: &mut egui::Ui) {
     let (hits, lines) = app.match_counts();
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
-        let field = egui::TextEdit::singleline(&mut app.search.query).hint_text("Find").desired_width(200.0);
+        let field = egui::TextEdit::singleline(&mut app.search.query).id(egui::Id::new(FIND_ID)).hint_text("Find").desired_width(200.0);
         let response = ui.add(field);
         name(&response, egui::WidgetType::TextEdit, "Find".into());
         if std::mem::take(&mut app.search.focus) {
@@ -215,7 +240,7 @@ fn search_bar(app: &mut App, ui: &mut egui::Ui) {
             ui.weak(format!("{hits} match(es) in {lines} line(s)"));
         }
         ui.separator();
-        let field = egui::TextEdit::singleline(&mut app.search.replacement).hint_text("Replace with").desired_width(200.0);
+        let field = egui::TextEdit::singleline(&mut app.search.replacement).id(egui::Id::new(REPLACE_ID)).hint_text("Replace with").desired_width(200.0);
         name(&ui.add(field), egui::WidgetType::TextEdit, "Replace with".into());
         if ui.add_enabled(hits > 0, egui::Button::new("Replace all")).clicked() {
             app.replace_all();
@@ -256,12 +281,16 @@ fn cue_list(app: &mut App, ui: &mut egui::Ui) {
     });
     let scroll_to = app.scroll_to.take();
     let mut clicked = None;
+    let mut typed = None;
+    let mut shown = 0..0;
+    let now = ui.input(|i| i.time);
     let Some(l) = app.loaded.as_mut() else { return };
     let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     if let Some(row) = scroll_to {
         area = area.vertical_scroll_offset(row.saturating_sub(2) as f32 * (ROW_H + ui.spacing().item_spacing.y));
     }
     area.show_rows(ui, ROW_H, l.visible.len(), |ui, range| {
+        shown = range.clone();
         for row in range {
             let i = l.visible[row];
             let cue = &mut l.cues[i];
@@ -278,8 +307,11 @@ fn cue_list(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_sized([38.0, ROW_H], egui::Label::new(number));
                 ui.add_sized([92.0, ROW_H], egui::Label::new(egui::RichText::new(subs::format_time(cue.start_ms)).monospace()));
                 let w = (ui.available_width() - 190.0).max(120.0);
+                let before = cue.text.clone();
                 let edit = egui::TextEdit::multiline(&mut cue.text).id_salt(("cue", i)).desired_rows(2).desired_width(w);
-                ui.add_sized([w, ROW_H], edit);
+                if ui.add_sized([w, ROW_H], edit).changed() {
+                    typed = Some(Change { cue: i, before, after: cue.text.clone() });
+                }
                 if cue.is_modified() {
                     match subs::encode(&cue.text, enc) {
                         Err(ch) => {
@@ -302,6 +334,10 @@ fn cue_list(app: &mut App, ui: &mut egui::Ui) {
             });
         }
     });
+    if let Some(change) = typed {
+        l.history.record(vec![change], Some(now));
+    }
+    app.shown_rows = shown;
     if let Some((i, value, shift)) = clicked {
         app.clicked_checkbox(i, value, shift);
     }
