@@ -67,9 +67,9 @@ flowchart LR
 The window opens maximized and follows the system's light or dark theme.
 
 ### 🌍 Languages
-The interface is available in **English, French, German, Spanish, Italian, Portuguese** (Brazil),
-**simplified Chinese and Japanese**. The last two use a font of your system and are only offered if
-one is found (on Linux, install for instance Noto Sans CJK).
+The interface is available in **Chinese** (simplified), **English, French, German, Italian,
+Japanese, Portuguese** (Brazil) **and Spanish**. Chinese and Japanese use a font of your system and
+are only offered if one is found (on Linux, install for instance Noto Sans CJK).
 It starts in the language of the system; the selector at the bottom right changes it, and the choice
 is remembered (`mkv-editor/language` in the configuration folder of your system). Technical details
 reported by the engine, such as why a damaged file was rejected, stay in English.

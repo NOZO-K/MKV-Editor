@@ -239,7 +239,12 @@ impl Default for App {
         Self {
             loaded: None,
             lang: Lang::default(),
-            languages: Lang::ALL.to_vec(),
+            languages: {
+                // By the name shown, which is what one looks for in the selector.
+                let mut languages = Lang::ALL.to_vec();
+                languages.sort_by_key(|l| l.native_name());
+                languages
+            },
             fonts: Fonts::default(),
             preferences: None,
             enc_name: "UTF-8".into(),
