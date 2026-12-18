@@ -29,8 +29,7 @@ impl Rng {
 /// Offsets of the element headers: damaging those exercises the parser far more than
 /// damaging the video data.
 fn header_offsets(buf: &[u8], start: u64, end: u64, depth: u8, out: &mut Vec<usize>) {
-    const MASTERS: [u32; 9] =
-        [0x18538067, 0x1F43B675, 0xA0, 0x1654AE6B, 0xAE, 0x1C53BB6B, 0xBB, 0x114D9B74, 0x4DBB];
+    const MASTERS: [u32; 9] = [0x18538067, 0x1F43B675, 0xA0, 0x1654AE6B, 0xAE, 0x1C53BB6B, 0xBB, 0x114D9B74, 0x4DBB];
     for h in ebml::children(buf, start, end).map_while(Result::ok) {
         out.push(h.offset as usize);
         if depth < 4 && MASTERS.contains(&h.id) {
@@ -53,9 +52,9 @@ fn mutate(original: &[u8], headers: &[usize], rng: &mut Rng) -> Vec<u8> {
             2 => data[at] ^= 1 << rng.below(8),
             3 => data[at] = rng.next() as u8,
             // a huge 8-byte value
-            4 => (at..(at + 8).min(data.len())).enumerate().for_each(|(i, p)| {
-                data[p] = if i == 0 { 0x01 } else { 0xFF - rng.below(2) as u8 }
-            }),
+            4 => (at..(at + 8).min(data.len()))
+                .enumerate()
+                .for_each(|(i, p)| data[p] = if i == 0 { 0x01 } else { 0xFF - rng.below(2) as u8 }),
             _ => data.truncate(at.max(1)),
         }
         if data.len() < 16 {
@@ -77,6 +76,7 @@ fn exercise(path: &Path) {
     for track in subs::editable_tracks(&file) {
         let _ = subs::detect_encoding(&file, track);
         let Ok(mut cues) = subs::load_cues(&file, track, enc) else { continue };
+        let _ = subs::export(&file, track, &cues, enc);
         for c in &cues {
             edit::max_data_len(&file, &c.block);
         }
@@ -85,10 +85,9 @@ fn exercise(path: &Path) {
         let Ok(edits) = subs::pending_edits(&cues, enc) else { continue };
         let deletes: Vec<_> = cues.iter().skip(1).take(1).map(|c| c.block).collect();
         let start = cues[cues.len() - 1].start_ms.saturating_add(100);
-        let inserts: Vec<_> =
-            subs::new_line(&file, track, &cues, start, start.saturating_add(900), "new", enc, &[])
-                .into_iter()
-                .collect();
+        let inserts: Vec<_> = subs::new_line(&file, track, &cues, start, start.saturating_add(900), "new", enc, &[])
+            .into_iter()
+            .collect();
         // A small shift, patched in place, and a large one, which moves the line.
         let retimes: Vec<_> = [(cues.len() - 1, 100), (0, 9_000)]
             .into_iter()
@@ -110,14 +109,13 @@ fn exercise(path: &Path) {
 
 #[test]
 fn damaged_files_never_panic() {
-    let iterations: u64 =
-        std::env::var("ROBUSTNESS_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
+    let iterations: u64 = std::env::var("ROBUSTNESS_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(400);
     let testdata = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("damaged.mkv");
     let default_hook = std::panic::take_hook();
     static LOCATION: Mutex<String> = Mutex::new(String::new());
     std::panic::set_hook(Box::new(|info| {
-        *LOCATION.lock().unwrap() = info.location().map(|l| l.to_string()).unwrap_or_default();
+        *LOCATION.lock().unwrap() = info.location().map(std::string::ToString::to_string).unwrap_or_default();
     }));
     // panic location -> first case that triggered it
     let mut failures = BTreeMap::new();
@@ -132,7 +130,7 @@ fn damaged_files_never_panic() {
                 let msg = p
                     .downcast_ref::<String>()
                     .cloned()
-                    .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .or_else(|| p.downcast_ref::<&str>().map(std::string::ToString::to_string))
                     .unwrap_or_default();
                 let at = LOCATION.lock().unwrap().clone();
                 failures.entry(at.clone()).or_insert_with(|| format!("{at}: {msg} ({name} seed {seed})"));

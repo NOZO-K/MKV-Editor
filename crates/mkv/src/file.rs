@@ -14,6 +14,8 @@ pub enum Error {
     NoSegment,
     #[error("malformed EBML data: {0}")]
     Ebml(#[from] ebml::VintError),
+    #[error("damaged file: {0}")]
+    Damaged(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +81,7 @@ pub struct MkvFile {
 impl MkvFile {
     pub fn open(path: &Path) -> Result<Self, Error> {
         let file = File::open(path)?;
+        #[allow(unsafe_code)] // the only unsafe code of the project
         // SAFETY: read-only map; concurrent external truncation is a documented risk.
         let mmap = unsafe { Mmap::map(&file)? };
         Self::from_mmap(mmap)
@@ -92,19 +95,13 @@ impl MkvFile {
         if head.id != ids::EBML {
             return Err(Error::NotMkv);
         }
-        let is_mkv = children(buf, head.data_offset(), head.end)
-            .filter_map(Result::ok)
-            .any(|h| {
-                h.id == ids::DOCTYPE
-                    && matches!(&buf[h.data_offset() as usize..h.end as usize], b"matroska" | b"webm")
-            });
+        let is_mkv = children(buf, head.data_offset(), head.end).filter_map(Result::ok).any(|h| {
+            h.id == ids::DOCTYPE && matches!(&buf[h.data_offset() as usize..h.end as usize], b"matroska" | b"webm")
+        });
         if !is_mkv {
             return Err(Error::NotMkv);
         }
-        let segment = top
-            .filter_map(Result::ok)
-            .find(|h| h.id == ids::SEGMENT)
-            .ok_or(Error::NoSegment)?;
+        let segment = top.filter_map(Result::ok).find(|h| h.id == ids::SEGMENT).ok_or(Error::NoSegment)?;
 
         let mut tracks = Vec::new();
         let mut clusters = Vec::new();
@@ -124,6 +121,9 @@ impl MkvFile {
                         .find(|c| c.id == ids::TIMESTAMP_SCALE)
                     {
                         timestamp_scale = read_uint(&buf[c.data_offset() as usize..c.end as usize]);
+                        if timestamp_scale == 0 {
+                            return Err(Error::Damaged("the timestamp scale is zero"));
+                        }
                     }
                 }
                 ids::TRACKS => tracks = parse_tracks(buf, &h)?,
@@ -131,8 +131,11 @@ impl MkvFile {
                     let ts = children(buf, h.data_offset(), h.end)
                         .filter_map(Result::ok)
                         .find(|c| c.id == ids::TIMESTAMP)
-                        .map(|c| read_uint(&buf[c.data_offset() as usize..c.end as usize]))
-                        .unwrap_or(0);
+                        .map_or(0, |c| read_uint(&buf[c.data_offset() as usize..c.end as usize]));
+                    // Line times are signed: later than this, they would turn negative.
+                    if i64::try_from(ts).is_err() {
+                        return Err(Error::Damaged("a cluster timestamp is out of range"));
+                    }
                     clusters.push(ClusterInfo { header: h, timestamp: ts });
                 }
                 _ => {}
@@ -150,9 +153,10 @@ impl MkvFile {
         &self.segment
     }
 
-    /// Converts timestamp ticks to milliseconds.
+    /// Converts timestamp ticks to milliseconds, clamped to the range of the result.
     pub fn ticks_to_ms(&self, ticks: i64) -> i64 {
-        (ticks as i128 * self.timestamp_scale as i128 / 1_000_000) as i64
+        let ms = i128::from(ticks).saturating_mul(i128::from(self.timestamp_scale)) / 1_000_000;
+        ms.clamp(i64::MIN.into(), i64::MAX.into()) as i64
     }
 
     pub fn subtitle_tracks(&self) -> impl Iterator<Item = &Track> {
@@ -175,7 +179,7 @@ impl MkvFile {
                             match sub.id {
                                 ids::BLOCK => block = Some(sub),
                                 ids::BLOCK_DURATION => {
-                                    duration = Some(read_uint(&buf[sub.data_offset() as usize..sub.end as usize]))
+                                    duration = Some(read_uint(&buf[sub.data_offset() as usize..sub.end as usize]));
                                 }
                                 _ => {}
                             }
@@ -201,16 +205,8 @@ impl MkvFile {
 
 /// A Cluster of unknown size (live recordings) stops where the next Segment-level element starts.
 fn unknown_cluster_end(buf: &[u8], cluster: &Header) -> Result<u64, Error> {
-    const SEGMENT_LEVEL: [u32; 8] = [
-        ids::CLUSTERS,
-        ids::CUES,
-        ids::TAGS,
-        ids::SEEK_HEAD,
-        ids::INFO,
-        ids::TRACKS,
-        ids::CHAPTERS,
-        ids::ATTACHMENTS,
-    ];
+    const SEGMENT_LEVEL: [u32; 8] =
+        [ids::CLUSTERS, ids::CUES, ids::TAGS, ids::SEEK_HEAD, ids::INFO, ids::TRACKS, ids::CHAPTERS, ids::ATTACHMENTS];
     let mut pos = cluster.data_offset();
     while pos < cluster.end {
         let child = read_header(buf, pos, cluster.end)?;
@@ -239,7 +235,7 @@ fn make_block(
     let text_offset = block.data_offset() + info.data_start as u64;
     Some(SubtitleBlock {
         track,
-        timestamp: (cluster.timestamp as i64).saturating_add(info.rel_timecode as i64),
+        timestamp: (cluster.timestamp as i64).saturating_add(i64::from(info.rel_timecode)),
         duration,
         container,
         block,

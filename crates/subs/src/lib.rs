@@ -27,8 +27,21 @@ pub enum Error {
 
 /// Encodings offered for display/saving (WHATWG names; note ISO-8859-1 maps to windows-1252).
 pub const ENCODINGS: &[&str] = &[
-    "UTF-8", "windows-1252", "ISO-8859-2", "ISO-8859-15", "windows-1250", "windows-1251", "windows-1253",
-    "windows-1254", "windows-1256", "KOI8-R", "Shift_JIS", "EUC-JP", "GBK", "Big5", "EUC-KR",
+    "UTF-8",
+    "windows-1252",
+    "ISO-8859-2",
+    "ISO-8859-15",
+    "windows-1250",
+    "windows-1251",
+    "windows-1253",
+    "windows-1254",
+    "windows-1256",
+    "KOI8-R",
+    "Shift_JIS",
+    "EUC-JP",
+    "GBK",
+    "Big5",
+    "EUC-KR",
 ];
 
 pub fn encoding_by_name(name: &str) -> &'static Encoding {
@@ -152,7 +165,7 @@ pub fn load_cues(file: &MkvFile, track: &Track, enc: &'static Encoding) -> Resul
             Cue {
                 index: i + 1,
                 start_ms: file.ticks_to_ms(b.timestamp),
-                duration_ms: b.duration.map(|d| file.ticks_to_ms(d as i64)),
+                duration_ms: b.duration.map(|d| file.ticks_to_ms(signed(d))),
                 block: b,
                 prefix: data[..p].to_vec(),
                 original: text.clone(),
@@ -187,7 +200,13 @@ fn block_text(text: &str, is_ass: bool) -> String {
 }
 
 fn ticks(file: &MkvFile, ms: i64) -> i64 {
-    (ms as i128 * 1_000_000 / file.timestamp_scale.max(1) as i128) as i64
+    let ticks = i128::from(ms) * 1_000_000 / i128::from(file.timestamp_scale.max(1));
+    ticks.clamp(i64::MIN.into(), i64::MAX.into()) as i64
+}
+
+/// A duration read from the file, as a signed time: an absurdly long one stays long.
+fn signed(duration: u64) -> i64 {
+    i64::try_from(duration).unwrap_or(i64::MAX)
 }
 
 /// New times for a line of the file; `end_ms` is `None` to leave a line without duration that way.
@@ -203,7 +222,7 @@ pub fn retime(file: &MkvFile, cue: &Cue, start_ms: i64, end_ms: Option<i64>) -> 
         None => block.duration,
         Some(end) => {
             let end = match block.duration {
-                Some(d) if Some(end) == old_end_ms => block.timestamp.saturating_add(d as i64),
+                Some(d) if Some(end) == old_end_ms => block.timestamp.saturating_add(signed(d)),
                 _ => ticks(file, end),
             };
             Some(end.saturating_sub(timestamp).max(1) as u64)
@@ -256,8 +275,11 @@ pub fn new_line(
         data.extend(style);
         data.extend_from_slice(b",,0,0,0,,");
     }
-    let body = encode(&block_text(text, kind == TextKind::Ass), enc)
-        .map_err(|ch| Error::Unmappable { index: 0, ch, encoding: enc.name() })?;
+    let body = encode(&block_text(text, kind == TextKind::Ass), enc).map_err(|ch| Error::Unmappable {
+        index: 0,
+        ch,
+        encoding: enc.name(),
+    })?;
     data.extend(body);
     Ok(edit::Insert {
         track: track.number,

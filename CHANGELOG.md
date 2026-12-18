@@ -5,6 +5,9 @@ What changes for users, version by version. Versions follow [Semantic Versioning
 
 ## [Unreleased]
 
+### Fixed
+- Damaged files holding absurd times are refused or clamped instead of showing wrong values.
+
 ## [0.1.1] - 2026-12-18
 
 ### Changed

@@ -54,7 +54,9 @@ pub fn index_refs(file: &MkvFile) -> Vec<IndexRef> {
             }
             ids::CUES => {
                 for cp in children(buf, top.data_offset(), top.end).flatten().filter(|c| c.id == ids::CUE_POINT) {
-                    for tp in children(buf, cp.data_offset(), cp.end).flatten().filter(|t| t.id == ids::CUE_TRACK_POSITIONS) {
+                    for tp in
+                        children(buf, cp.data_offset(), cp.end).flatten().filter(|t| t.id == ids::CUE_TRACK_POSITIONS)
+                    {
                         let (mut cl, mut rel) = (None, None);
                         for f in children(buf, tp.data_offset(), tp.end).flatten() {
                             match f.id {
@@ -90,18 +92,27 @@ pub fn check_index(file: &MkvFile) -> Vec<String> {
         match r.kind {
             IndexKind::Seek { id } => match id_at(base.saturating_add(r.value)) {
                 Some(h) if h.id == id => {}
-                other => problems.push(format!("SeekHead: position {} should hold 0x{id:X}, found {:?}", r.value, other.map(|h| h.id))),
+                other => problems.push(format!(
+                    "SeekHead: position {} should hold 0x{id:X}, found {:?}",
+                    r.value,
+                    other.map(|h| h.id)
+                )),
             },
             IndexKind::CueCluster => match id_at(base.saturating_add(r.value)) {
                 Some(h) if h.id == ids::CLUSTERS => {}
-                other => problems.push(format!("Cues: cluster position {} is not a Cluster (found {:?})", r.value, other.map(|h| h.id))),
+                other => problems.push(format!(
+                    "Cues: cluster position {} is not a Cluster (found {:?})",
+                    r.value,
+                    other.map(|h| h.id)
+                )),
             },
             IndexKind::CueRelative { cluster_pos } => {
                 let ok = id_at(base.saturating_add(cluster_pos))
                     .and_then(|c| id_at(c.data_offset().saturating_add(r.value)))
                     .is_some_and(|h| h.id == ids::BLOCK_GROUP || h.id == ids::SIMPLE_BLOCK);
                 if !ok {
-                    problems.push(format!("Cues: relative position {} (cluster {cluster_pos}) is not a block", r.value));
+                    problems
+                        .push(format!("Cues: relative position {} (cluster {cluster_pos}) is not a block", r.value));
                 }
             }
         }

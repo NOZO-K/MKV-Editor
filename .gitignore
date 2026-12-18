@@ -1,7 +1,7 @@
 /target
 .DS_Store
 
-# Fichiers temporaires créés pendant une écriture dans un .mkv
+# Temporary files created while writing into an .mkv
 *.mkvsub-journal
 *.mkvsub-tail
 

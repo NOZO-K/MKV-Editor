@@ -39,9 +39,10 @@ impl Change {
                 after.clone_from(new);
                 true
             }
-            (Change::Draft { before: Some(_), after: Some(a) }, Change::Draft { before: Some(_), after: Some(new) })
-                if a.id == new.id =>
-            {
+            (
+                Change::Draft { before: Some(_), after: Some(a) },
+                Change::Draft { before: Some(_), after: Some(new) },
+            ) if a.id == new.id => {
                 a.clone_from(new);
                 true
             }

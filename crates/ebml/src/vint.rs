@@ -25,7 +25,7 @@ pub fn read_id(buf: &[u8]) -> Result<(u32, usize), VintError> {
         return Err(VintError::Invalid);
     }
     let bytes = buf.get(..len).ok_or(VintError::Eof)?;
-    Ok((bytes.iter().fold(0u32, |a, &b| (a << 8) | b as u32), len))
+    Ok((bytes.iter().fold(0u32, |a, &b| (a << 8) | u32::from(b)), len))
 }
 
 /// Reads an element data size (marker bit removed). Returns `(size, bytes_consumed)`.
@@ -37,9 +37,9 @@ pub fn read_size(buf: &[u8]) -> Result<(Size, usize), VintError> {
     }
     let bytes = buf.get(..len).ok_or(VintError::Eof)?;
     let mask = if len == 8 { 0 } else { 0xFFu8 >> len };
-    let mut value = (bytes[0] & mask) as u64;
+    let mut value = u64::from(bytes[0] & mask);
     for &b in &bytes[1..] {
-        value = (value << 8) | b as u64;
+        value = (value << 8) | u64::from(b);
     }
     let max = (1u64 << (7 * len)) - 1;
     let size = if value == max { Size::Unknown } else { Size::Known(value) };

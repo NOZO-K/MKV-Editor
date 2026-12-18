@@ -53,12 +53,17 @@ pub fn export(file: &MkvFile, track: &Track, cues: &[Cue], enc: &'static Encodin
 }
 
 /// Like `export`, for `lines` in time order.
-pub fn export_lines(file: &MkvFile, track: &Track, cues: &[ExportLine], enc: &'static Encoding) -> Result<String, Error> {
+pub fn export_lines(
+    file: &MkvFile,
+    track: &Track,
+    cues: &[ExportLine],
+    enc: &'static Encoding,
+) -> Result<String, Error> {
     editable_kind(track)?;
     let format = export_extension(&track.codec_id).ok_or(Error::NotText(track.number))?;
-    let header = track.codec_private.map_or_else(String::new, |(at, len)| {
-        header_text(&file.bytes()[at as usize..(at + len) as usize], enc)
-    });
+    let header = track
+        .codec_private
+        .map_or_else(String::new, |(at, len)| header_text(&file.bytes()[at as usize..(at + len) as usize], enc));
     Ok(match format {
         "srt" => srt(cues),
         "vtt" => vtt(&header, cues),
@@ -95,12 +100,12 @@ fn header_text(bytes: &[u8], enc: &'static Encoding) -> String {
 
 fn end_ms(cues: &[ExportLine], i: usize) -> i64 {
     let start = cues[i].start_ms;
-    match cues[i].duration_ms {
-        Some(d) => start + d,
-        None => {
-            let next = cues[i + 1..].iter().map(|c| c.start_ms).find(|&s| s > start);
-            next.map_or(start + DEFAULT_DURATION_MS, |n| n.min(start + DEFAULT_DURATION_MS))
-        }
+    if let Some(d) = cues[i].duration_ms {
+        start.saturating_add(d)
+    } else {
+        let next = cues[i + 1..].iter().map(|c| c.start_ms).find(|&s| s > start);
+        let longest = start.saturating_add(DEFAULT_DURATION_MS);
+        next.map_or(longest, |n| n.min(longest))
     }
 }
 

@@ -22,7 +22,9 @@ pub enum Lang {
 
 /// Replaces each `{name}` of `template` by its value.
 pub fn fill(template: &str, values: &[(&str, &dyn Display)]) -> String {
-    values.iter().fold(template.to_string(), |text, (name, value)| text.replace(&format!("{{{name}}}"), &value.to_string()))
+    values
+        .iter()
+        .fold(template.to_string(), |text, (name, value)| text.replace(&format!("{{{name}}}"), &value.to_string()))
 }
 
 macro_rules! strings {
@@ -76,7 +78,8 @@ impl Lang {
         let primary = parts.next()?;
         // Only simplified characters are translated: readers of traditional ones are not matched.
         let region: Vec<&str> = parts.collect();
-        if primary == "zh" && !region.contains(&"hans") && region.iter().any(|p| ["hant", "tw", "hk", "mo"].contains(p)) {
+        if primary == "zh" && !region.contains(&"hans") && region.iter().any(|p| ["hant", "tw", "hk", "mo"].contains(p))
+        {
             return None;
         }
         Lang::ALL.into_iter().find(|l| l.code() == primary)

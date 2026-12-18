@@ -50,7 +50,10 @@ pub struct Changes<'a> {
 
 pub enum Outcome {
     /// Planning failed: the file was not touched and is handed back.
-    Refused { file: Box<MkvFile>, message: String },
+    Refused {
+        file: Box<MkvFile>,
+        message: String,
+    },
     /// Writing failed part-way: the journal restores consistency when the file is reopened.
     Failed(String),
     Saved(String),
@@ -117,7 +120,9 @@ pub fn plan(
         }
     }
     let describe = |e: subs::Error| match e {
-        subs::Error::Unmappable { index: 0, ch, encoding } => fill(lang.unmappable_new(), &[("ch", &ch), ("enc", &encoding)]),
+        subs::Error::Unmappable { index: 0, ch, encoding } => {
+            fill(lang.unmappable_new(), &[("ch", &ch), ("enc", &encoding)])
+        }
         subs::Error::Unmappable { index, ch, encoding } => {
             fill(lang.unmappable(), &[("n", &index), ("ch", &ch), ("enc", &encoding)])
         }
@@ -130,7 +135,8 @@ pub fn plan(
         // The lines that stay give the style; a number freed by a deletion can be used again.
         let like: &[Cue] = if kept.is_empty() { changes.cues } else { &kept };
         for n in changes.new_lines {
-            let line = subs::new_line(file, track, like, n.start_ms, n.end_ms, &n.text, enc, &inserts).map_err(describe)?;
+            let line =
+                subs::new_line(file, track, like, n.start_ms, n.end_ms, &n.text, enc, &inserts).map_err(describe)?;
             inserts.push(line);
         }
     }

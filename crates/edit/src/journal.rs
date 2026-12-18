@@ -38,6 +38,11 @@ pub fn tail_path(file: &Path) -> PathBuf {
     sibling(file, ".mkvsub-tail")
 }
 
+/// A count or length as the journal stores it: refused rather than truncated.
+fn length(n: usize) -> Result<u32, Error> {
+    u32::try_from(n).map_err(|_| Error::TooLarge)
+}
+
 fn patches_bytes(plan: &Plan, f: &mut File, with_original: bool) -> Result<Vec<u8>, Error> {
     let mut j = Vec::new();
     for p in &plan.patches {
@@ -48,10 +53,10 @@ fn patches_bytes(plan: &Plan, f: &mut File, with_original: bool) -> Result<Vec<u
             let mut orig = vec![0u8; n];
             f.seek(SeekFrom::Start(p.offset))?;
             f.read_exact(&mut orig)?;
-            j.extend((n as u32).to_le_bytes());
+            j.extend(length(n)?.to_le_bytes());
             j.extend(orig);
         } else {
-            j.extend((p.bytes.len() as u32).to_le_bytes());
+            j.extend(length(p.bytes.len())?.to_le_bytes());
             j.extend(&p.bytes);
         }
     }
@@ -88,7 +93,7 @@ pub fn write_journal(path: &Path, plan: &Plan) -> Result<(), Error> {
     let mut j = Vec::new();
     j.extend_from_slice(UNDO);
     j.extend(plan.orig_len.to_le_bytes());
-    j.extend((plan.patches.len() as u32).to_le_bytes());
+    j.extend(length(plan.patches.len())?.to_le_bytes());
     j.extend(patches_bytes(plan, &mut f, true)?);
     seal(path, j)
 }
@@ -148,14 +153,17 @@ fn stage_rewrite(path: &Path, plan: &Plan, progress: Progress) -> Result<(), Err
         written += copy_chunks(&mut src, &mut out, &mut report)?;
         out.flush()?;
         out.get_ref().sync_all()?;
-        assert_eq!(written, tail_len, "rewrite stream length mismatch");
+        // Another program changed the file while it was being copied.
+        if written != tail_len {
+            return Err(Error::Stale);
+        }
 
         let mut j = Vec::new();
         j.extend_from_slice(REDO);
         for v in [plan.orig_len, plan.new_len, rw.start, tail_len] {
             j.extend(v.to_le_bytes());
         }
-        j.extend((plan.patches.len() as u32).to_le_bytes());
+        j.extend(length(plan.patches.len())?.to_le_bytes());
         j.extend(patches_bytes(plan, &mut src, false)?);
         seal(path, j)
     })();

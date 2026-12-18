@@ -40,13 +40,7 @@ fn list(path: &Path) -> Result<(), mkv::Error> {
             TrackKind::Subtitle => "subtitle",
             TrackKind::Other(_) => "other",
         };
-        print!(
-            "  #{:<2} {:<9} {:<14} lang={}",
-            t.number,
-            kind,
-            t.codec_id,
-            t.language.as_deref().unwrap_or("-")
-        );
+        print!("  #{:<2} {:<9} {:<14} lang={}", t.number, kind, t.codec_id, t.language.as_deref().unwrap_or("-"));
         if t.kind == TrackKind::Subtitle {
             let blocks = f.subtitle_blocks(t.number)?;
             print!("  blocks={}", blocks.len());
@@ -76,7 +70,13 @@ fn dump(path: &Path, track: u64, chosen: Option<Encoding>) -> Result<(), mkv::Er
     let enc = encoding_for(&f, track, chosen);
     for b in f.subtitle_blocks(track)? {
         let (text, _) = subs::decode(&f.bytes()[b.text_offset as usize..(b.text_offset + b.text_len) as usize], enc);
-        println!("{:>8} +{:<6} @{:<8} {}", b.timestamp, b.duration.unwrap_or(0), b.text_offset, text.replace('\n', "\\n"));
+        println!(
+            "{:>8} +{:<6} @{:<8} {}",
+            b.timestamp,
+            b.duration.unwrap_or(0),
+            b.text_offset,
+            text.replace('\n', "\\n")
+        );
     }
     Ok(())
 }
@@ -126,7 +126,14 @@ impl Mode {
     }
 }
 
-fn set(path: &Path, track: u64, index: usize, text: &str, chosen: Option<Encoding>, mode: Mode) -> Result<(), Box<dyn std::error::Error>> {
+fn set(
+    path: &Path,
+    track: u64,
+    index: usize,
+    text: &str,
+    chosen: Option<Encoding>,
+    mode: Mode,
+) -> Result<(), Box<dyn std::error::Error>> {
     mode.prepare(path)?;
     let f = MkvFile::open(path)?;
     let t = f.tracks.iter().find(|t| t.number == track).ok_or("no such track")?.clone();
@@ -154,7 +161,15 @@ fn delete(path: &Path, track: u64, index: usize, compact: bool, mode: Mode) -> R
     mode.finish(path, &plan)
 }
 
-fn add(path: &Path, track: u64, start: &str, end: &str, text: &str, chosen: Option<Encoding>, mode: Mode) -> Result<(), Box<dyn std::error::Error>> {
+fn add(
+    path: &Path,
+    track: u64,
+    start: &str,
+    end: &str,
+    text: &str,
+    chosen: Option<Encoding>,
+    mode: Mode,
+) -> Result<(), Box<dyn std::error::Error>> {
     mode.prepare(path)?;
     let f = MkvFile::open(path)?;
     let t = f.tracks.iter().find(|t| t.number == track).ok_or("no such track")?.clone();
@@ -167,7 +182,12 @@ fn add(path: &Path, track: u64, start: &str, end: &str, text: &str, chosen: Opti
     mode.finish(path, &plan)
 }
 
-fn export(path: &Path, track: u64, destination: &Path, chosen: Option<Encoding>) -> Result<(), Box<dyn std::error::Error>> {
+fn export(
+    path: &Path,
+    track: u64,
+    destination: &Path,
+    chosen: Option<Encoding>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let f = MkvFile::open(path)?;
     let t = f.tracks.iter().find(|t| t.number == track).ok_or("no such track")?;
     let enc = encoding_for(&f, track, chosen);
@@ -190,7 +210,10 @@ fn verify(path: &Path) -> Result<(), mkv::Error> {
             with_crc += 1;
             if i.stored != i.computed {
                 bad += 1;
-                println!("BAD CRC element 0x{:X} @{}: stored {:08x} computed {:08x}", h.id, h.offset, i.stored, i.computed);
+                println!(
+                    "BAD CRC element 0x{:X} @{}: stored {:08x} computed {:08x}",
+                    h.id, h.offset, i.stored, i.computed
+                );
             }
         }
     }
@@ -200,7 +223,11 @@ fn verify(path: &Path) -> Result<(), mkv::Error> {
     }
     println!(
         "clusters={} elements_with_crc={} bad_crc={} index_refs={} index_problems={}",
-        f.clusters.len(), with_crc, bad, mkv::index_refs(&f).len(), index_problems.len()
+        f.clusters.len(),
+        with_crc,
+        bad,
+        mkv::index_refs(&f).len(),
+        index_problems.len()
     );
     Ok(())
 }
@@ -231,24 +258,26 @@ fn main() -> ExitCode {
         _ => None,
     };
     let encoding = match encoding.or(positional) {
-        Some(name) => match subs::known_encoding(&name) {
-            Some(enc) => Some(enc),
-            None => {
+        Some(name) => {
+            if let Some(enc) = subs::known_encoding(&name) {
+                Some(enc)
+            } else {
                 eprintln!("unknown or unsupported encoding: {name}");
                 return ExitCode::from(2);
             }
-        },
+        }
         None => None,
     };
     let res = match args.get(1).map(String::as_str) {
         Some("list") if args.len() == 3 => list(Path::new(&args[2])),
-        Some("dump") if args.len() == 4 => match args[3].parse() {
-            Ok(t) => dump(Path::new(&args[2]), t, encoding),
-            Err(_) => {
+        Some("dump") if args.len() == 4 => {
+            if let Ok(t) = args[3].parse() {
+                dump(Path::new(&args[2]), t, encoding)
+            } else {
                 eprintln!("track must be a number");
                 return ExitCode::from(2);
             }
-        },
+        }
         Some("delete") if args.len() >= 5 => {
             let (Ok(t), Ok(i)) = (args[3].parse(), args[4].parse()) else {
                 eprintln!("track and cue index must be numbers");

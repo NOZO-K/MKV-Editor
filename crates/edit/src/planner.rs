@@ -15,7 +15,9 @@ pub enum Error {
     CompactNeedsRewrite { rewrite_bytes: u64 },
     #[error("the Segment size field is too small for the new size")]
     SegmentSize,
-    #[error("an index position (SeekHead/Cues) no longer fits in its fixed-width field; remux the file once with mkvmerge")]
+    #[error(
+        "an index position (SeekHead/Cues) no longer fits in its fixed-width field; remux the file once with mkvmerge"
+    )]
     IndexOverflow,
     #[error("no cluster can hold a subtitle starting at tick {timestamp} (too far from any video/audio data)")]
     NoCluster { timestamp: i64 },
@@ -118,7 +120,11 @@ pub fn human_size(n: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", U[i]) }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
 }
 
 impl Plan {
@@ -126,7 +132,9 @@ impl Plan {
     pub fn summary(&self) -> String {
         match (self.level, &self.rewrite) {
             (Level::None, _) => "Nothing to write.".into(),
-            (_, None) => format!("Written in place ({}); the file size does not change.", human_size(self.bytes_written())),
+            (_, None) => {
+                format!("Written in place ({}); the file size does not change.", human_size(self.bytes_written()))
+            }
             (_, Some(rw)) => format!(
                 "The end of the file will be shifted: {} rewritten, using as much temporary disk space; {} → {}.",
                 human_size(self.new_len - rw.start),
@@ -218,7 +226,11 @@ pub fn max_data_len(file: &MkvFile, b: &SubtitleBlock) -> usize {
     let (mut lo, mut hi) = (0usize, region_len);
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        if probe(mid) { lo = mid } else { hi = mid - 1 }
+        if probe(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
     }
     (lo..(lo + 9).min(region_len + 1)).rev().find(|&n| probe(n)).unwrap_or(lo)
 }
@@ -294,7 +306,7 @@ fn block_time(buf: &[u8], el: &ebml::Header, cluster: u64) -> Option<i64> {
         _ => return None,
     };
     let info = mkv::parse_block(&buf[block.data_offset() as usize..block.end as usize])?;
-    Some((cluster as i64).saturating_add(info.rel_timecode as i64))
+    Some((cluster as i64).saturating_add(i64::from(info.rel_timecode)))
 }
 
 /// How far (in ns) a retimed line may stay stored ahead of its time: a player holds a line read
@@ -325,7 +337,8 @@ fn stays(file: &MkvFile, r: &Retime) -> bool {
     let ticks = |ns: u64| (ns / file.timestamp_scale.max(1)) as i64;
     // The latest time stored before the line, and the earliest one stored after it.
     let mut before = start as i64;
-    let mut after = file.clusters.iter().filter(|c| c.timestamp > start).map(|c| c.timestamp as i64).min().unwrap_or(i64::MAX);
+    let mut after =
+        file.clusters.iter().filter(|c| c.timestamp > start).map(|c| c.timestamp as i64).min().unwrap_or(i64::MAX);
     for el in ebml::children(buf, b.cluster.data_offset(), b.cluster.end).flatten() {
         if el.offset == b.container.offset {
             continue;
@@ -464,13 +477,16 @@ pub struct Options {
 fn cue_voids(file: &MkvFile, gone: &[SubtitleBlock], resized: &[SubtitleBlock]) -> Result<Vec<Op>, Error> {
     let buf = file.bytes();
     let base = file.segment().data_offset();
-    let among = |blocks: &[SubtitleBlock], abs: u64| blocks.iter().any(|d| abs >= d.container.offset && abs < d.container.end);
+    let among =
+        |blocks: &[SubtitleBlock], abs: u64| blocks.iter().any(|d| abs >= d.container.offset && abs < d.container.end);
     let mut out = Vec::new();
     for top in file.top_level.iter().filter(|h| h.id == ids::CUES) {
         for cp in ebml::children(buf, top.data_offset(), top.end).flatten().filter(|c| c.id == ids::CUE_POINT) {
             let mut all = 0usize;
             let mut stale = Vec::new();
-            for tp in ebml::children(buf, cp.data_offset(), cp.end).flatten().filter(|t| t.id == ids::CUE_TRACK_POSITIONS) {
+            for tp in
+                ebml::children(buf, cp.data_offset(), cp.end).flatten().filter(|t| t.id == ids::CUE_TRACK_POSITIONS)
+            {
                 all += 1;
                 let (mut cl, mut rel, mut duration) = (None, None, None);
                 for f in ebml::children(buf, tp.data_offset(), tp.end).flatten() {
@@ -484,12 +500,10 @@ fn cue_voids(file: &MkvFile, gone: &[SubtitleBlock], resized: &[SubtitleBlock]) 
                         _ => {}
                     }
                 }
-                let target = cl
-                    .zip(rel)
-                    .and_then(|(c, r)| {
-                        let h = read_header(buf, base.saturating_add(c), buf.len() as u64).ok()?;
-                        Some(h.data_offset().saturating_add(r))
-                    });
+                let target = cl.zip(rel).and_then(|(c, r)| {
+                    let h = read_header(buf, base.saturating_add(c), buf.len() as u64).ok()?;
+                    Some(h.data_offset().saturating_add(r))
+                });
                 if target.is_some_and(|t| among(gone, t)) {
                     stale.push(tp);
                 } else if let Some(d) = duration.filter(|_| target.is_some_and(|t| among(resized, t))) {
@@ -573,8 +587,9 @@ pub fn plan_retimed(
             resized.push(*b);
         } else {
             let relative = i16::from_be_bytes([buf[b.text_offset as usize - 3], buf[b.text_offset as usize - 2]]);
-            let cluster = b.timestamp.saturating_sub(relative as i64);
-            let rel = i16::try_from(r.timestamp.saturating_sub(cluster)).map_err(|_| Error::NoCluster { timestamp: r.timestamp })?;
+            let cluster = b.timestamp.saturating_sub(i64::from(relative));
+            let rel = i16::try_from(r.timestamp.saturating_sub(cluster))
+                .map_err(|_| Error::NoCluster { timestamp: r.timestamp })?;
             timecodes.insert(b.text_offset - 3, rel.to_be_bytes());
             restarted.push(*b);
         }
@@ -582,7 +597,8 @@ pub fn plan_retimed(
 
     // --- A1. deletions ----------------------------------------------------------------------
     let stale: Vec<SubtitleBlock> = gone.iter().chain(&restarted).copied().collect();
-    let cue_void_ops = if stale.is_empty() && resized.is_empty() { Vec::new() } else { cue_voids(file, &stale, &resized)? };
+    let cue_void_ops =
+        if stale.is_empty() && resized.is_empty() { Vec::new() } else { cue_voids(file, &stale, &resized)? };
     // Without compaction, the deleted lines become Voids further down, once the new lines have
     // had a chance to take their place.
     let mut freed = HashSet::new();
@@ -640,7 +656,14 @@ pub fn plan_retimed(
     // --- A2. new and moved lines ------------------------------------------------------------
     let mut ordered: Vec<NewGroup> = inserts
         .iter()
-        .map(|i| NewGroup { track: i.track, timestamp: i.timestamp, duration: Some(i.duration), data: i.data.clone(), flags: 0, extra: Vec::new() })
+        .map(|i| NewGroup {
+            track: i.track,
+            timestamp: i.timestamp,
+            duration: Some(i.duration),
+            data: i.data.clone(),
+            flags: 0,
+            extra: Vec::new(),
+        })
         .collect();
     for r in moved {
         let b = &r.block;
@@ -735,7 +758,11 @@ pub fn plan_retimed(
                 if r.width < 8 && new_val >> (8 * r.width) != 0 {
                     return Err(Error::IndexOverflow);
                 }
-                ops.push(Op { start: r.value_offset, end: r.value_offset + r.width as u64, bytes: new_val.to_be_bytes()[8 - r.width..].to_vec() });
+                ops.push(Op {
+                    start: r.value_offset,
+                    end: r.value_offset + r.width as u64,
+                    bytes: new_val.to_be_bytes()[8 - r.width..].to_vec(),
+                });
             }
         }
         ops.sort_by_key(|o| (o.start, o.end));
@@ -759,7 +786,11 @@ pub fn plan_retimed(
         data.extend_from_slice(&buf[pos as usize..h.end as usize]);
         let new_crc = crc32fast::hash(&data);
         if new_crc != crc.stored {
-            crc_ops.push(Op { start: crc.payload_offset, end: crc.payload_offset + 4, bytes: new_crc.to_le_bytes().to_vec() });
+            crc_ops.push(Op {
+                start: crc.payload_offset,
+                end: crc.payload_offset + 4,
+                bytes: new_crc.to_le_bytes().to_vec(),
+            });
         }
     }
     ops.extend(crc_ops);
@@ -780,7 +811,11 @@ pub fn plan_retimed(
     };
     if let (Some(rw), false) = (&rewrite, allow_rewrite) {
         let rewrite_bytes = new_len - rw.start;
-        return Err(if grown > 0 { Error::NoRoom { count: grown, rewrite_bytes } } else { Error::CompactNeedsRewrite { rewrite_bytes } });
+        return Err(if grown > 0 {
+            Error::NoRoom { count: grown, rewrite_bytes }
+        } else {
+            Error::CompactNeedsRewrite { rewrite_bytes }
+        });
     }
     let level = if level_none {
         Level::None

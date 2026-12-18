@@ -19,12 +19,7 @@ pub fn parse_block(payload: &[u8]) -> Option<BlockInfo> {
     if rest.len() < 3 {
         return None;
     }
-    Some(BlockInfo {
-        track,
-        rel_timecode: i16::from_be_bytes([rest[0], rest[1]]),
-        flags: rest[2],
-        data_start: n + 3,
-    })
+    Some(BlockInfo { track, rel_timecode: i16::from_be_bytes([rest[0], rest[1]]), flags: rest[2], data_start: n + 3 })
 }
 
 #[cfg(test)]
