@@ -8,3 +8,4 @@ mkv = { path = "../mkv" }
 ebml = { path = "../ebml" }
 edit = { path = "../edit" }
 subs = { path = "../subs" }
+encoding_rs = "0.8"

@@ -5,10 +5,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Journal layout: magic, body, CRC-32 of magic + body, END.
 /// Undo journal (same-length patches): original bytes are saved, recovery rolls back.
-const UNDO: &[u8; 5] = b"MKVJ1";
+const UNDO: &[u8; 5] = b"MKVJ2";
 /// Redo journal (rewrite): the new tail is staged in a side file, recovery completes the edit.
-const REDO: &[u8; 5] = b"MKVR1";
+const REDO: &[u8; 5] = b"MKVR2";
+/// Same journals as written by earlier versions, without the CRC-32.
+const UNDO_V1: &[u8; 5] = b"MKVJ1";
+const REDO_V1: &[u8; 5] = b"MKVR1";
 const END: &[u8; 4] = b"END!";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +62,21 @@ fn write_synced(path: &Path, data: &[u8]) -> Result<(), Error> {
     let mut f = File::create(path)?;
     f.write_all(data)?;
     f.sync_all()?;
+    // Make the new directory entry durable too. Not every system or filesystem allows it.
+    #[cfg(unix)]
+    {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let _ = File::open(dir).and_then(|d| d.sync_all());
+    }
     Ok(())
+}
+
+/// Appends the checksum and end marker, then writes the journal durably.
+fn seal(path: &Path, mut j: Vec<u8>) -> Result<(), Error> {
+    let crc = crc32fast::hash(&j);
+    j.extend(crc.to_le_bytes());
+    j.extend_from_slice(END);
+    write_synced(&journal_path(path), &j)
 }
 
 /// Persists the undo journal (original bytes of every range the patches will touch).
@@ -72,8 +90,7 @@ pub fn write_journal(path: &Path, plan: &Plan) -> Result<(), Error> {
     j.extend(plan.orig_len.to_le_bytes());
     j.extend((plan.patches.len() as u32).to_le_bytes());
     j.extend(patches_bytes(plan, &mut f, true)?);
-    j.extend_from_slice(END);
-    write_synced(&journal_path(path), &j)
+    seal(path, j)
 }
 
 /// `(bytes_done, bytes_total)`.
@@ -140,8 +157,7 @@ fn stage_rewrite(path: &Path, plan: &Plan, progress: Progress) -> Result<(), Err
         }
         j.extend((plan.patches.len() as u32).to_le_bytes());
         j.extend(patches_bytes(plan, &mut src, false)?);
-        j.extend_from_slice(END);
-        write_synced(&journal_path(path), &j)
+        seal(path, j)
     })();
     if res.is_err() {
         let _ = fs::remove_file(&tail);
@@ -178,18 +194,21 @@ pub fn apply_with_progress(path: &Path, plan: &Plan, progress: Progress) -> Resu
     Ok(())
 }
 
-fn u64_at(b: &[u8], i: usize) -> u64 {
-    u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
+fn le<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N], Error> {
+    b.get(at..at + N).and_then(|s| s.try_into().ok()).ok_or(Error::BadJournal)
+}
+
+fn u64_at(b: &[u8], at: usize) -> Result<u64, Error> {
+    le(b, at).map(u64::from_le_bytes)
 }
 
 fn read_patches(body: &[u8], mut pos: usize, n: usize) -> Result<Vec<(u64, &[u8])>, Error> {
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::new(); // `n` comes from disk: do not preallocate from it
     for _ in 0..n {
-        let hdr = body.get(pos..pos + 12).ok_or(Error::BadJournal)?;
-        let off = u64::from_le_bytes(hdr[0..8].try_into().unwrap());
-        let len = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+        let off = u64_at(body, pos)?;
+        let len = u32::from_le_bytes(le(body, pos + 8)?) as usize;
         pos += 12;
-        out.push((off, body.get(pos..pos + len).ok_or(Error::BadJournal)?));
+        out.push((off, body.get(pos..pos.saturating_add(len)).ok_or(Error::BadJournal)?));
         pos += len;
     }
     Ok(out)
@@ -208,32 +227,52 @@ fn recover_with(path: &Path, progress: Progress) -> Result<Recovery, Error> {
         let _ = fs::remove_file(&tp); // staged tail without a commit record: discard
         return Ok(Recovery::Nothing);
     };
-    let complete = j.len() >= 5 + END.len() && j.ends_with(END) && (j.starts_with(UNDO) || j.starts_with(REDO));
-    if !complete {
+    let magic: Option<&[u8; 5]> = j.first_chunk();
+    let checked = matches!(magic, Some(UNDO | REDO));
+    let undo = matches!(magic, Some(UNDO | UNDO_V1));
+    let known = checked || matches!(magic, Some(UNDO_V1 | REDO_V1));
+    if !known || j.len() < 5 + END.len() || !j.ends_with(END) {
         // Crashed before the commit record was durable: the file was never touched.
         fs::remove_file(&jp)?;
         let _ = fs::remove_file(&tp);
         return Ok(Recovery::Nothing);
     }
-    let body = &j[5..j.len() - END.len()];
-    if j.starts_with(UNDO) {
-        let orig_len = u64_at(body, 0);
-        let n = u32::from_le_bytes(body[8..12].try_into().map_err(|_| Error::BadJournal)?) as usize;
+    let mut body = &j[..j.len() - END.len()];
+    if checked {
+        let (data, crc) = body.split_last_chunk::<4>().ok_or(Error::BadJournal)?;
+        if crc32fast::hash(data) != u32::from_le_bytes(*crc) {
+            return Err(Error::BadJournal);
+        }
+        body = data;
+    }
+    let body = body.get(5..).ok_or(Error::BadJournal)?;
+    let file_len = fs::metadata(path)?.len();
+
+    if undo {
+        let orig_len = u64_at(body, 0)?;
+        // In-place writes never change the length: another size means another file.
+        if file_len != orig_len {
+            return Err(Error::BadJournal);
+        }
+        let patches = read_patches(body, 12, u32::from_le_bytes(le(body, 8)?) as usize)?;
         let mut f = OpenOptions::new().write(true).open(path)?;
-        for (off, data) in read_patches(body, 12, n)? {
+        for (off, data) in patches {
             f.seek(SeekFrom::Start(off))?;
             f.write_all(data)?;
         }
-        f.set_len(orig_len)?;
         f.sync_all()?;
         fs::remove_file(&jp)?;
         return Ok(Recovery::RolledBack);
     }
 
     // Redo: every write is absolute, so this is idempotent and can itself be interrupted.
-    let (new_len, start, tail_len) = (u64_at(body, 8), u64_at(body, 16), u64_at(body, 24));
-    let n = u32::from_le_bytes(body[32..36].try_into().map_err(|_| Error::BadJournal)?) as usize;
-    let patches = read_patches(body, 36, n)?;
+    let (orig_len, new_len) = (u64_at(body, 0)?, u64_at(body, 8)?);
+    let (start, tail_len) = (u64_at(body, 16)?, u64_at(body, 24)?);
+    // While being copied back, the file is between its old and new lengths.
+    if file_len < orig_len.min(new_len) || file_len > orig_len.max(new_len) {
+        return Err(Error::BadJournal);
+    }
+    let patches = read_patches(body, 36, u32::from_le_bytes(le(body, 32)?) as usize)?;
     let mut tail = File::open(&tp).map_err(|_| Error::BadJournal)?;
     if tail.metadata()?.len() != tail_len {
         return Err(Error::BadJournal);

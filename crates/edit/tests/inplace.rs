@@ -487,3 +487,97 @@ fn unknown_size_clusters_are_split_and_editable() {
     assert_eq!(texts(&path, SRT), [LONG, "Second line éàç", "Brand new", "Third"]);
     assert_eq!(MkvFile::open(&path).unwrap().clusters.len(), known.len());
 }
+
+/// Writes the first `n` bytes of the patches, as a crash in the middle of `apply` would.
+fn apply_partially(path: &Path, plan: &edit::Plan, mut n: usize) {
+    let mut f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    for p in &plan.patches {
+        let k = n.min(p.bytes.len());
+        f.seek(SeekFrom::Start(p.offset)).unwrap();
+        f.write_all(&p.bytes[..k]).unwrap();
+        n -= k;
+    }
+}
+
+#[test]
+fn in_place_write_interrupted_at_any_byte_is_rolled_back() {
+    let path = copy_to_tmp("sample.mkv", "cut_in_place.mkv");
+    let original = fs::read(&path).unwrap();
+    let (f, edits) = edit_of(&path, 3, 0, "x");
+    let p = plan(&f, &edits, false).unwrap();
+    drop(f);
+    let total: usize = p.patches.iter().map(|p| p.bytes.len()).sum();
+    for cut in 0..=total {
+        fs::write(&path, &original).unwrap();
+        write_journal(&path, &p).unwrap();
+        apply_partially(&path, &p, cut);
+        assert_eq!(recover(&path).unwrap(), Recovery::RolledBack, "cut at {cut}");
+        assert_eq!(fs::read(&path).unwrap(), original, "cut at {cut}");
+    }
+}
+
+#[test]
+fn committed_rewrite_interrupted_while_copying_back_is_completed() {
+    let path = copy_to_tmp("sample.mkv", "cut_rewrite.mkv");
+    let original = fs::read(&path).unwrap();
+    let (f, edits) = edit_of(&path, 3, 0, &"long text ".repeat(20));
+    let p = plan(&f, &edits, true).unwrap();
+    drop(f);
+    apply(&path, &p).unwrap();
+    let expected = fs::read(&path).unwrap();
+    let start = p.rewrite.as_ref().unwrap().start as usize;
+    for cut in [0, 1, 7, (expected.len() - start) / 2, expected.len() - start] {
+        fs::write(&path, &original).unwrap();
+        commit_rewrite(&path, &p).unwrap();
+        let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(start as u64)).unwrap();
+        f.write_all(&expected[start..start + cut]).unwrap();
+        drop(f);
+        assert_eq!(recover(&path).unwrap(), Recovery::Completed, "cut at {cut}");
+        assert_eq!(fs::read(&path).unwrap(), expected, "cut at {cut}");
+    }
+}
+
+#[test]
+fn damaged_journal_never_panics_nor_touches_the_file() {
+    let path = copy_to_tmp("sample.mkv", "damaged_journal.mkv");
+    let original = fs::read(&path).unwrap();
+    let (f, edits) = edit_of(&path, 3, 0, "x");
+    let p = plan(&f, &edits, false).unwrap();
+    drop(f);
+    write_journal(&path, &p).unwrap();
+    let journal = fs::read(journal_path(&path)).unwrap();
+
+    // Truncated anywhere: it was never committed, so it is discarded.
+    for len in 0..journal.len() {
+        fs::write(journal_path(&path), &journal[..len]).unwrap();
+        assert!(matches!(recover(&path), Ok(Recovery::Nothing) | Err(_)), "length {len}");
+        assert_eq!(fs::read(&path).unwrap(), original, "length {len}");
+    }
+    // One byte damaged: refused (checksum), or not recognised at all.
+    for i in 0..journal.len() {
+        let mut bad = journal.clone();
+        bad[i] ^= 0x5A;
+        fs::write(journal_path(&path), &bad).unwrap();
+        assert!(matches!(recover(&path), Ok(Recovery::Nothing) | Err(_)), "byte {i}");
+        assert_eq!(fs::read(&path).unwrap(), original, "byte {i}");
+    }
+    // Too short to hold anything, though it looks complete.
+    for short in [&b"MKVJ1END!"[..], b"MKVR1END!", b"MKVJ2END!"] {
+        fs::write(journal_path(&path), short).unwrap();
+        assert!(recover(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn journal_left_next_to_a_replaced_file_is_not_applied() {
+    let path = copy_to_tmp("sample.mkv", "replaced.mkv");
+    let (f, edits) = edit_of(&path, 3, 0, "x");
+    let p = plan(&f, &edits, false).unwrap();
+    drop(f);
+    write_journal(&path, &p).unwrap();
+    fs::copy(fixture("crc.mkv"), &path).unwrap(); // another file under the same name
+    assert!(recover(&path).is_err());
+    assert_eq!(fs::read(&path).unwrap(), fs::read(fixture("crc.mkv")).unwrap());
+}

@@ -1893,6 +1893,7 @@ version = "0.1.0"
 dependencies = [
  "ebml",
  "edit",
+ "encoding_rs",
  "mkv",
  "subs",
 ]
@@ -3079,6 +3080,7 @@ name = "subs"
 version = "0.1.0"
 dependencies = [
  "chardetng",
+ "ebml",
  "edit",
  "encoding_rs",
  "mkv",

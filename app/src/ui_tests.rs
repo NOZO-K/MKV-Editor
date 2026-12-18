@@ -1,7 +1,7 @@
 //! Drives the real widgets headlessly (clicks, typing, shortcuts) and checks the file on disk.
 
 use crate::{
-    app::{App, Dialog},
+    app::{App, Dialog, Tone},
     ui,
 };
 use eframe::egui::{self, Key, Modifiers};
@@ -314,4 +314,119 @@ fn ass_export_keeps_the_header_and_never_overwrites_without_permission() {
     std::fs::write(&out, "keep me").unwrap();
     assert!(subs::write_export(&source, &out, &ass, false).is_err());
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "keep me");
+}
+
+#[test]
+fn legacy_encoding_is_applied_when_opening() {
+    let path = fixture("detect");
+    let mut h = harness(&path);
+    h.state_mut().set_encoding("windows-1252");
+    // Every line: a single one among UTF-8 lines would rightly leave the track in UTF-8.
+    for cue in &mut h.state_mut().loaded.as_mut().unwrap().cues {
+        cue.text = "Où étiez-vous passés ? Ça a été très désagréable.".into();
+    }
+    h.state_mut().allow_rewrite = true;
+    h.run_steps(3);
+    click(&mut h, "💾 Save");
+    wait_saved(&mut h);
+
+    let h = harness(&path);
+    assert_eq!(h.state().enc_name, "windows-1252");
+    assert!(h.state().loaded.as_ref().unwrap().cues[0].text.starts_with("Où étiez"));
+}
+
+fn line(h: &Harness<'static, App>, row: usize) -> String {
+    h.state().loaded.as_ref().unwrap().cues[row].text.clone()
+}
+
+#[test]
+fn typing_can_be_undone_and_redone_with_the_keyboard() {
+    let mut h = harness(&fixture("undo_typing"));
+    // The text field and the node inside it both carry the value.
+    h.get_all_by_value("Hello world").next().unwrap().focus();
+    h.run_steps(2);
+    for piece in ["a", "b"] {
+        h.get_all_by_value(&line(&h, 0)).next().unwrap().type_text(piece);
+        h.run_steps(2);
+    }
+    let typed = line(&h, 0);
+    assert_eq!(typed.len(), "Hello world".len() + 2);
+
+    shortcut(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(line(&h, 0), "Hello world", "quick keystrokes are undone together");
+    assert!(!h.state().dirty());
+    shortcut(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    assert_eq!(line(&h, 0), typed);
+    shortcut(&mut h, Modifiers::COMMAND, Key::Z);
+    shortcut(&mut h, Modifiers::COMMAND, Key::Y);
+    assert_eq!(line(&h, 0), typed);
+}
+
+#[test]
+fn replace_all_and_revert_can_be_undone() {
+    let mut h = harness(&fixture("undo_replace"));
+    shortcut(&mut h, Modifiers::COMMAND, Key::F);
+    h.get_by_label("Find").type_text("Hello");
+    h.run_steps(3);
+    h.state_mut().search.replacement = "Howdy".into();
+    h.run_steps(2);
+    click(&mut h, "Replace all");
+    assert_eq!(line(&h, 0), "Howdy world");
+    click(&mut h, "↶ Undo");
+    assert_eq!(line(&h, 0), "Hello world");
+    click(&mut h, "↷ Redo");
+    click(&mut h, "Revert changes");
+    assert_eq!(line(&h, 0), "Hello world");
+    click(&mut h, "↶ Undo");
+    assert_eq!(line(&h, 0), "Howdy world");
+}
+
+#[test]
+fn preview_announces_a_shift_before_writing() {
+    let path = fixture("preview");
+    let before = std::fs::read(&path).unwrap();
+    let mut h = harness(&path);
+    assert!(h.state_mut().preview().is_none());
+
+    set_text(&mut h, 0, "Hi");
+    let note = h.state_mut().preview().unwrap();
+    assert_eq!(note.tone, Tone::Good, "{}", note.text);
+    assert!(note.text.contains("in place"), "{}", note.text);
+
+    set_text(&mut h, 0, &"x".repeat(300));
+    let note = h.state_mut().preview().unwrap();
+    assert_eq!(note.tone, Tone::Warning, "{}", note.text);
+    assert!(note.text.contains("Allow shifting"), "{}", note.text);
+    h.get_by_label(&note.text);
+    assert_eq!(std::fs::read(&path).unwrap(), before, "a preview writes nothing");
+}
+
+#[test]
+fn buttons_stay_in_place_when_something_changes() {
+    let mut h = harness(&fixture("stable"));
+    let fixed = ["📂 Open…", "↶ Undo", "Revert changes", "💾 Save", "➕ Add line", "📤 Export…"];
+    let places = |h: &Harness<'static, App>| fixed.map(|label| h.get_by_label(label).rect());
+    let before = places(&h);
+    set_text(&mut h, 0, "changed");
+    click(&mut h, "Select line 1");
+    assert_eq!(places(&h), before);
+
+    click(&mut h, "🔍 Search");
+    let replace = h.get_by_label("Replace all").rect();
+    h.state_mut().search.query = "a".into();
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Replace all").rect(), replace);
+}
+
+#[test]
+fn add_dialog_buttons_stay_in_place_while_typing() {
+    let mut h = harness(&fixture("stable-add"));
+    click(&mut h, "➕ Add line");
+    let place = h.get_by_label("Add").rect();
+    for (start, end, text) in [("0:00:20.000", "0:00:21.000", "hello"), ("oops", "0:00:21.000", "hello"), ("0:00:22.000", "0:00:21.000", "")] {
+        let Some(Dialog::AddLine(form)) = &mut h.state_mut().dialog else { panic!("dialog closed") };
+        (form.start, form.end, form.text) = (start.into(), end.into(), text.into());
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Add").rect(), place, "{start} {end} {text:?}");
+    }
 }

@@ -1,6 +1,9 @@
 //! Widgets: toolbar, search bar, line list and dialogs.
 
-use crate::app::{AddForm, App, Dialog};
+use crate::{
+    app::{AddForm, App, Dialog, Note, Tone},
+    history::Change,
+};
 use eframe::egui::{self, Color32, Key, Modifiers};
 
 const RED: Color32 = Color32::from_rgb(220, 70, 60);
@@ -8,6 +11,8 @@ const GREEN: Color32 = Color32::from_rgb(70, 160, 90);
 const ORANGE: Color32 = Color32::from_rgb(230, 150, 40);
 const ROW_H: f32 = 46.0;
 const ALLOW_REWRITE: &str = "Allow shifting the end of the file";
+const FIND_ID: &str = "find_field";
+const REPLACE_ID: &str = "replace_field";
 
 /// Gives a widget without visible text a name (screen readers, UI tests).
 fn name(response: &egui::Response, kind: egui::WidgetType, label: String) {
@@ -42,12 +47,24 @@ fn shortcut_label(key: &str) -> String {
 
 /// Keyboard shortcuts (`COMMAND` is ⌘ on macOS, Ctrl elsewhere).
 fn shortcuts(app: &mut App, ctx: &egui::Context) {
+    // The search fields keep their own text undo.
+    let in_search_field = ctx
+        .memory(|m| m.focused())
+        .is_some_and(|id| id == egui::Id::new(FIND_ID) || id == egui::Id::new(REPLACE_ID));
     let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
     if pressed(Modifiers::COMMAND, Key::Q) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
     if app.saving() || app.dialog.is_some() {
         return;
+    }
+    if !in_search_field {
+        // Redo first: a shortcut without Shift also matches when Shift is held.
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
+            app.redo();
+        } else if pressed(Modifiers::COMMAND, Key::Z) {
+            app.undo();
+        }
     }
     if pressed(Modifiers::COMMAND, Key::S) {
         app.save(ctx);
@@ -83,15 +100,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     });
-    egui::Panel::bottom("status").show(ui, |ui| match &app.status {
-        Some((true, m)) => {
-            ui.colored_label(RED, m);
+    egui::Panel::bottom("status").show(ui, |ui| {
+        // Room for the preview and the status together: the list does not jump when one appears.
+        ui.set_min_height(2.0 * ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y);
+        let preview = app.preview();
+        if let Some(note) = &preview {
+            note_label(ui, note);
         }
-        Some((false, m)) => {
-            ui.colored_label(GREEN, m);
-        }
-        None => {
-            ui.weak("Changes are written directly into the file, without rebuilding the container.");
+        match &app.status {
+            Some((true, m)) => {
+                ui.colored_label(RED, m);
+            }
+            Some((false, m)) => {
+                ui.colored_label(GREEN, m);
+            }
+            None if preview.is_none() => {
+                ui.weak("Changes are written directly into the file, without rebuilding the container.");
+            }
+            None => {}
         }
     });
     egui::CentralPanel::default().show(ui, |ui| {
@@ -121,11 +147,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+fn note_label(ui: &mut egui::Ui, note: &Note) {
+    let color = match note.tone {
+        Tone::Good => GREEN,
+        Tone::Warning => ORANGE,
+        Tone::Error => RED,
+    };
+    ui.colored_label(color, &note.text);
+}
+
+/// Two rows: the actions first, so that nothing that appears or changes size can move them, then
+/// the open file with its track, encoding and hints.
 fn toolbar(app: &mut App, ui: &mut egui::Ui) {
     let dirty = app.dirty();
     let n_selected = app.selected_count();
-    let mut new_track = None;
-    let mut enc_changed = false;
     let mut export = false;
     ui.horizontal_wrapped(|ui| {
         if ui.button("📂 Open…").on_hover_text(shortcut_label("O")).clicked() {
@@ -135,6 +170,54 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
             ui.label("No file open");
             return;
         };
+        let (can_undo, can_redo) = (l.history.can_undo(), l.history.can_redo());
+        ui.separator();
+        if ui.add_enabled(can_undo, egui::Button::new("↶ Undo")).on_hover_text(shortcut_label("Z")).clicked() {
+            app.undo();
+        }
+        let redo_keys = format!("{} or {}", shortcut_label("Shift+Z"), shortcut_label("Y"));
+        if ui.add_enabled(can_redo, egui::Button::new("↷ Redo")).on_hover_text(redo_keys).clicked() {
+            app.redo();
+        }
+        if ui.add_enabled(dirty, egui::Button::new("Revert changes")).clicked() {
+            app.revert();
+        }
+        if ui.add_enabled(dirty, egui::Button::new("💾 Save")).on_hover_text(shortcut_label("S")).clicked() {
+            app.save(ui.ctx());
+        }
+        ui.separator();
+        // A minimum width: the count must not push the following buttons.
+        let delete = egui::Button::new(format!("🗑 Delete ({n_selected})")).min_size(egui::vec2(130.0, 0.0));
+        if ui.add_enabled(n_selected > 0, delete).clicked() {
+            app.dialog = Some(Dialog::ConfirmDelete);
+        }
+        if ui.button("➕ Add line").clicked() {
+            app.dialog = Some(Dialog::AddLine(app.new_add_form()));
+        }
+        if ui.button("🔍 Search").on_hover_text(shortcut_label("F")).clicked() {
+            app.open_search();
+        }
+        if ui.button("📤 Export…").on_hover_text("Save this track as a subtitle file (UTF-8)").clicked() {
+            export = true;
+        }
+        ui.separator();
+        ui.checkbox(&mut app.allow_rewrite, ALLOW_REWRITE)
+            .on_hover_text("A text longer than the available room stays where it is in the file: everything after it is shifted\nand sizes / indexes (SeekHead, Cues, CRC) are updated.\nThe file is not remuxed, but its end is rewritten: this can take a while on a large file\n(the amount is shown if the save is refused). A temporary file of that size is created next to it.");
+    });
+    if export {
+        pick_export(app);
+    }
+    if app.loaded.is_some() {
+        file_row(app, ui);
+    }
+}
+
+fn file_row(app: &mut App, ui: &mut egui::Ui) {
+    let dirty = app.dirty();
+    let mut new_track = None;
+    let mut enc_changed = false;
+    ui.horizontal(|ui| {
+        let Some(l) = app.loaded.as_ref() else { return };
         ui.strong(l.path.file_name().and_then(|s| s.to_str()).unwrap_or("?"));
         ui.separator();
         let label = l.tracks.iter().find(|t| t.0 == l.track).map(|t| t.1.clone()).unwrap_or_default();
@@ -164,38 +247,13 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
                 enc_changed = true;
             }
         }
-        ui.separator();
-        ui.checkbox(&mut app.allow_rewrite, ALLOW_REWRITE)
-            .on_hover_text("A text longer than the available room stays where it is in the file: everything after it is shifted\nand sizes / indexes (SeekHead, Cues, CRC) are updated.\nThe file is not remuxed, but its end is rewritten: this can take a while on a large file\n(the amount is shown if the save is refused). A temporary file of that size is created next to it.");
-        if ui.add_enabled(dirty, egui::Button::new("Revert changes")).clicked() {
-            app.revert();
-        }
-        if ui.add_enabled(dirty, egui::Button::new("💾 Save")).on_hover_text(shortcut_label("S")).clicked() {
-            app.save(ui.ctx());
-        }
-        if ui.add_enabled(n_selected > 0, egui::Button::new(format!("🗑 Delete ({n_selected})"))).clicked() {
-            app.dialog = Some(Dialog::ConfirmDelete);
-        }
-        if ui.button("➕ Add line").clicked() {
-            app.dialog = Some(Dialog::AddLine(app.new_add_form()));
-        }
-        if ui.button("🔍 Search").on_hover_text(shortcut_label("F")).clicked() {
-            app.open_search();
-        }
-        if ui.button("📤 Export…").on_hover_text("Save this track as a subtitle file (UTF-8)").clicked() {
-            export = true;
-        }
     });
-    if export {
-        pick_export(app);
-    }
     if let Some(t) = new_track {
-        app.load_track(t);
+        app.show_track(t);
     }
     if enc_changed {
-        if let Some(t) = app.loaded.as_ref().map(|l| l.track) {
-            app.load_track(t);
-        }
+        let name = app.enc_name.clone();
+        app.set_encoding(&name);
     }
 }
 
@@ -203,7 +261,7 @@ fn search_bar(app: &mut App, ui: &mut egui::Ui) {
     let (hits, lines) = app.match_counts();
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
-        let field = egui::TextEdit::singleline(&mut app.search.query).hint_text("Find").desired_width(200.0);
+        let field = egui::TextEdit::singleline(&mut app.search.query).id(egui::Id::new(FIND_ID)).hint_text("Find").desired_width(200.0);
         let response = ui.add(field);
         name(&response, egui::WidgetType::TextEdit, "Find".into());
         if std::mem::take(&mut app.search.focus) {
@@ -212,17 +270,17 @@ fn search_bar(app: &mut App, ui: &mut egui::Ui) {
         changed |= response.changed();
         changed |= ui.checkbox(&mut app.search.case_sensitive, "Match case").changed();
         changed |= ui.checkbox(&mut app.search.filter, "Filter lines").changed();
-        if !app.search.query.is_empty() {
-            ui.weak(format!("{hits} match(es) in {lines} line(s)"));
-        }
         ui.separator();
-        let field = egui::TextEdit::singleline(&mut app.search.replacement).hint_text("Replace with").desired_width(200.0);
+        let field = egui::TextEdit::singleline(&mut app.search.replacement).id(egui::Id::new(REPLACE_ID)).hint_text("Replace with").desired_width(200.0);
         name(&ui.add(field), egui::WidgetType::TextEdit, "Replace with".into());
         if ui.add_enabled(hits > 0, egui::Button::new("Replace all")).clicked() {
             app.replace_all();
         }
         if ui.button("✖ Close").on_hover_text("Esc").clicked() {
             app.close_search();
+        }
+        if !app.search.query.is_empty() {
+            ui.weak(format!("{hits} match(es) in {lines} line(s)"));
         }
     });
     if changed {
@@ -257,12 +315,16 @@ fn cue_list(app: &mut App, ui: &mut egui::Ui) {
     });
     let scroll_to = app.scroll_to.take();
     let mut clicked = None;
+    let mut typed = None;
+    let mut shown = 0..0;
+    let now = ui.input(|i| i.time);
     let Some(l) = app.loaded.as_mut() else { return };
     let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     if let Some(row) = scroll_to {
         area = area.vertical_scroll_offset(row.saturating_sub(2) as f32 * (ROW_H + ui.spacing().item_spacing.y));
     }
     area.show_rows(ui, ROW_H, l.visible.len(), |ui, range| {
+        shown = range.clone();
         for row in range {
             let i = l.visible[row];
             let cue = &mut l.cues[i];
@@ -279,8 +341,11 @@ fn cue_list(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_sized([38.0, ROW_H], egui::Label::new(number));
                 ui.add_sized([92.0, ROW_H], egui::Label::new(egui::RichText::new(subs::format_time(cue.start_ms)).monospace()));
                 let w = (ui.available_width() - 190.0).max(120.0);
+                let before = cue.text.clone();
                 let edit = egui::TextEdit::multiline(&mut cue.text).id_salt(("cue", i)).desired_rows(2).desired_width(w);
-                ui.add_sized([w, ROW_H], edit);
+                if ui.add_sized([w, ROW_H], edit).changed() {
+                    typed = Some(Change { cue: i, before, after: cue.text.clone() });
+                }
                 if cue.is_modified() {
                     match subs::encode(&cue.text, enc) {
                         Err(ch) => {
@@ -303,6 +368,10 @@ fn cue_list(app: &mut App, ui: &mut egui::Ui) {
             });
         }
     });
+    if let Some(change) = typed {
+        l.history.record(vec![change], Some(now));
+    }
+    app.shown_rows = shown;
     if let Some((i, value, shift)) = clicked {
         app.clicked_checkbox(i, value, shift);
     }
@@ -371,6 +440,7 @@ fn delete_dialog(app: &mut App, ctx: &egui::Context) {
 
 fn add_dialog(app: &mut App, ctx: &egui::Context, mut form: AddForm) {
     let dirty = app.dirty();
+    let preview = app.preview_add(&mut form);
     let mut decision = None;
     egui::Modal::new(egui::Id::new("add_line")).show(ctx, |ui| {
         ui.set_width(420.0);
@@ -392,13 +462,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, mut form: AddForm) {
             (Some(_), Some(_)) => Some("The end must be after the start."),
             _ => Some("Expected time format: h:mm:ss.mmm"),
         };
-        if let Some(p) = problem {
-            ui.colored_label(ORANGE, p);
-        }
         ui.checkbox(&mut app.allow_rewrite, ALLOW_REWRITE);
-        if let Some(e) = &form.error {
-            ui.colored_label(RED, e);
-        }
         ui.weak("Reserved space is reused when there is enough in the right place. The line is written immediately.");
         if dirty {
             ui.weak("Pending text changes will be saved at the same time.");
@@ -411,6 +475,20 @@ fn add_dialog(app: &mut App, ctx: &egui::Context, mut form: AddForm) {
             }
             if ui.button("Cancel").clicked() {
                 decision = Some(false);
+            }
+        });
+        // Messages come and go while typing: they sit below the buttons, in reserved room, so
+        // that neither the buttons nor the centred dialog move.
+        ui.vertical(|ui| {
+            ui.set_min_height(5.0 * ui.text_style_height(&egui::TextStyle::Body));
+            if let Some(p) = problem {
+                ui.colored_label(ORANGE, p);
+            }
+            if let Some(e) = &form.error {
+                ui.colored_label(RED, e);
+            }
+            if let Some(note) = &preview {
+                note_label(ui, note);
             }
         });
     });

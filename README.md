@@ -51,13 +51,14 @@ cargo run -p mkv-editor --release -- movie.mkv # or open it directly
 ```mermaid
 flowchart LR
     A[Open an .mkv<br/>drag & drop or Ctrl/⌘+O] --> B[Pick the subtitle track<br/>and the encoding]
-    B --> C[Edit, add,<br/>delete lines]
+    B --> C[Edit, add,<br/>delete lines,<br/>with preview]
     C --> D[Save<br/>Ctrl/⌘+S]
     D --> E[(The .mkv is<br/>patched in place)]
 ```
 
 1. Launch `mkv-editor` and drop a `.mkv` file into the window (any other file type is rejected).
-2. Choose the subtitle track and, if the text looks wrong, the encoding (UTF-8 by default).
+2. Choose the subtitle track. The encoding is detected (UTF-8 unless the bytes are not valid UTF-8);
+   if the text looks wrong, pick another one. New and modified lines are written in that encoding.
 3. Edit lines directly in the table. Modified lines stay **pending** until you save
    (the track and encoding are locked meanwhile).
 4. Press **Ctrl+S** (**⌘S** on macOS): changes are written into the file.
@@ -73,10 +74,21 @@ flowchart LR
 | ➕ Add a line | **➕ Add line** → start, end (`h:mm:ss.mmm`), text | Immediately, on confirm |
 | 🗑 Delete lines | Tick the lines → **🗑 Delete (N)** | Immediately, on confirm |
 | 📤 Export | **📤 Export…** → `.srt` / `.ass` / `.ssa` / `.vtt` | Separate file, the .mkv is untouched |
+| ↶ Undo / redo | **↶ Undo** / **↷ Redo** → pending changes only | Nothing is written |
 
 ### ✏️ Editing and 🔍 search
 - *Replace all* applies to every matching line, **ASS tags included**.
 - Replacements and edits stay pending until you save.
+
+### ↶ Undo / redo
+- Covers what is **not written yet**: typing, *Replace all* and *Revert changes*.
+- Keystrokes on one line are undone together, up to a pause of one second.
+- Adding and deleting lines are written immediately and **cannot** be undone.
+- The history is cleared once the file is saved.
+
+### 👁 Preview before writing
+While changes are pending, the bottom of the window says what saving will do: written in place,
+or end of the file shifted (and how much would be rewritten). The *Add line* dialog does the same.
 
 ### ➕ Adding a line
 - The line goes into the Cluster that covers its start time.
@@ -111,6 +123,8 @@ flowchart LR
 |---|---|---|
 | Open a file | **⌘O** | **Ctrl+O** |
 | Save | **⌘S** | **Ctrl+S** |
+| Undo | **⌘Z** | **Ctrl+Z** |
+| Redo | **⌘⇧Z** or **⌘Y** | **Ctrl+Shift+Z** or **Ctrl+Y** |
 | Search / replace | **⌘F** | **Ctrl+F** |
 | Close the search bar or a dialog | **Esc** | **Esc** |
 | Quit (asks for confirmation if changes are pending) | **⌘Q** | **Ctrl+Q** |
@@ -149,6 +163,8 @@ cargo run -p mkvsub -- export movie.mkv 3 subtitles.srt  # export track 3
 ```
 
 `--allow-rewrite` allows shifting the end of the file when a change does not fit in place.
+`--dry-run` (for `set`, `delete`, `add`) reports what would be written without touching the file.
+`--encoding <name>` (for `dump`, `set`, `add`, `export`) replaces the detected encoding.
 
 ---
 
@@ -183,6 +199,9 @@ Every write goes through a journal file, `<file>.mkvsub-journal`. On the next op
 |---|---|
 | In-place write | **Rolled back**: the file returns to its previous state |
 | End-of-file rewrite already committed | **Completed** |
+
+The journal carries a CRC-32. A damaged journal, or one left next to a file whose size no longer
+matches, is refused and the file is not modified.
 
 ---
 
@@ -235,3 +254,14 @@ cargo test --workspace
 ```
 
 Covers the core and the interface, driven without a window (`egui_kittest`).
+
+The [CI workflow](.github/workflows/ci.yml) runs Clippy and the tests on Linux, macOS and Windows
+on every push to a pull request
+and every time `main` is updated (merge or direct push).
+
+`crates/subs/tests/robustness.rs` feeds thousands of damaged files to the parser and the writer,
+which must report an error and never crash. For a longer campaign (slow, each write is synced):
+
+```bash
+ROBUSTNESS_ITERS=2500 cargo test -p subs --test robustness
+```

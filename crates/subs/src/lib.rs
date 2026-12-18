@@ -35,6 +35,12 @@ pub fn encoding_by_name(name: &str) -> &'static Encoding {
     Encoding::for_label(name.as_bytes()).unwrap_or(encoding_rs::UTF_8)
 }
 
+/// Like `encoding_by_name`, but `None` for a name that is not an encoding this program can write.
+pub fn known_encoding(name: &str) -> Option<&'static Encoding> {
+    // UTF-16 can be decoded but not encoded.
+    Encoding::for_label(name.as_bytes()).filter(|&e| e.output_encoding() == e)
+}
+
 /// Decodes bytes; second value is true if invalid sequences were replaced by U+FFFD.
 pub fn decode(bytes: &[u8], enc: &'static Encoding) -> (String, bool) {
     let (s, _, had_errors) = enc.decode(bytes);
@@ -267,6 +273,27 @@ pub fn detect_encoding(file: &MkvFile, track: &Track) -> Result<&'static Encodin
     }
     det.feed(b"", true);
     Ok(det.guess(None, true))
+}
+
+/// The encoding to open a track with: UTF-8, as the Matroska format requires, unless the bytes
+/// say otherwise. A track that is mostly valid UTF-8 with a few damaged lines stays UTF-8.
+pub fn auto_encoding(file: &MkvFile, track: &Track) -> Result<&'static Encoding, Error> {
+    let kind = editable_kind(track)?;
+    let buf = file.bytes();
+    let (mut accented, mut invalid) = (0usize, 0usize);
+    for b in file.subtitle_blocks(track.number)? {
+        let data = &buf[b.text_offset as usize..(b.text_offset + b.text_len) as usize];
+        match std::str::from_utf8(&data[prefix_len(kind, data)..]) {
+            Ok(s) if !s.is_ascii() => accented += 1,
+            Ok(_) => {}
+            Err(_) => invalid += 1,
+        }
+    }
+    if invalid == 0 || accented > invalid {
+        Ok(encoding_rs::UTF_8)
+    } else {
+        detect_encoding(file, track)
+    }
 }
 
 pub fn format_time(ms: i64) -> String {

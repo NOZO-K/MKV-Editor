@@ -1,9 +1,16 @@
 //! Application state and actions (file loading, selection, search, saving, closing).
 
-use crate::{search, worker};
+use crate::{
+    history::{Change, History},
+    search, worker,
+};
 use eframe::egui;
 use mkv::MkvFile;
-use std::path::{Path, PathBuf};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
+    path::{Path, PathBuf},
+};
 use subs::Cue;
 
 pub struct Loaded {
@@ -23,6 +30,25 @@ pub struct Loaded {
     /// Indices of the rows shown (all of them unless the search filter is active). Only
     /// recomputed when the search changes, so a line does not vanish while being typed in.
     pub visible: Vec<usize>,
+    /// Undo / redo of the pending changes of this track.
+    pub history: History,
+    /// Cached result of `App::preview`, keyed by the changes it was computed for.
+    preview: Option<(u64, Note)>,
+}
+
+/// How much attention a message deserves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Warning,
+    Error,
+}
+
+/// What a write would do.
+#[derive(Debug, Clone)]
+pub struct Note {
+    pub tone: Tone,
+    pub text: String,
 }
 
 pub struct Search {
@@ -48,6 +74,7 @@ pub struct AddForm {
     pub end: String,
     pub text: String,
     pub error: Option<String>,
+    preview: Option<(u64, Note)>,
 }
 
 pub enum Dialog {
@@ -66,6 +93,8 @@ struct Pending {
 pub struct App {
     pub loaded: Option<Loaded>,
     pub enc_name: String,
+    /// The encoding was picked by hand: stop detecting it for this file.
+    pub enc_manual: bool,
     pub hint: Option<&'static str>,
     pub allow_rewrite: bool,
     pub search: Search,
@@ -74,6 +103,8 @@ pub struct App {
     pub status: Option<(bool, String)>,
     /// Row (position in `visible`) the list must scroll to.
     pub scroll_to: Option<usize>,
+    /// Rows drawn during the last frame.
+    pub shown_rows: Range<usize>,
     pending: Option<Pending>,
     quit_after_save: bool,
     /// The user chose to quit: let the next close request through.
@@ -85,12 +116,14 @@ impl Default for App {
         Self {
             loaded: None,
             enc_name: "UTF-8".into(),
+            enc_manual: false,
             hint: None,
             allow_rewrite: false,
             search: Search::default(),
             dialog: None,
             status: None,
             scroll_to: None,
+            shown_rows: 0..0,
             pending: None,
             quit_after_save: false,
             allow_close: false,
@@ -120,6 +153,7 @@ impl App {
             return self.error("There are unsaved changes: save or revert them before opening another file.");
         }
         self.enc_name = "UTF-8".into();
+        self.enc_manual = false;
         self.search = Search::default();
         self.open(path, None);
     }
@@ -157,6 +191,7 @@ impl App {
                 "This file has no text subtitle track (SRT/ASS/WebVTT)."
             });
         };
+        let requested = track.is_some();
         let track = track.filter(|t| tracks.iter().any(|(n, _)| n == t)).unwrap_or(first);
         self.loaded = Some(Loaded {
             path: path.to_path_buf(),
@@ -168,11 +203,52 @@ impl App {
             selected: vec![],
             anchor: None,
             visible: vec![],
+            history: History::default(),
+            preview: None,
         });
         let skipped = (encoded > 0)
             .then(|| format!("{encoded} compressed or encrypted subtitle track(s) are not shown: editing them is not supported."));
-        self.status = note.map(str::to_string).or(skipped).map(|n| (false, n));
+        let notice = note.map(str::to_string).or(skipped).map(|n| (false, n));
+        self.status = None;
+        // `requested` is set when reloading after a write: the encoding must not change then.
+        if requested {
+            self.load_track(track);
+        } else {
+            self.show_track(track);
+        }
+        if notice.is_some() && !self.status.as_ref().is_some_and(|s| s.0) {
+            self.status = notice; // takes precedence over the detected encoding
+        }
+    }
+
+    /// Switches to `track`, detecting its encoding unless one was picked by hand.
+    pub fn show_track(&mut self, track: u64) {
+        let detected = self.loaded.as_ref().filter(|_| !self.enc_manual).and_then(|l| {
+            let file = l.file.as_ref()?;
+            let t = file.tracks.iter().find(|t| t.number == track)?;
+            subs::auto_encoding(file, t).ok()
+        });
+        const DETECTED: &str = "Encoding detected: ";
+        if self.status.as_ref().is_some_and(|s| s.1.starts_with(DETECTED)) {
+            self.status = None; // about the previous track
+        }
+        if let Some(enc) = detected {
+            self.enc_name = enc.name().to_string();
+            if enc.name() != "UTF-8" {
+                let message = format!("{DETECTED}{}. If the text looks wrong, pick another one in the list.", enc.name());
+                self.status = Some((false, message));
+            }
+        }
         self.load_track(track);
+    }
+
+    /// Re-decodes the shown track with an encoding picked by hand.
+    pub fn set_encoding(&mut self, name: &str) {
+        self.enc_name = name.to_string();
+        self.enc_manual = true;
+        if let Some(track) = self.loaded.as_ref().map(|l| l.track) {
+            self.load_track(track);
+        }
     }
 
     /// (Re)decodes the selected track with the current encoding. Discards unsaved edits.
@@ -193,6 +269,8 @@ impl App {
                 l.anchor = None;
                 l.cues = cues;
                 l.track = track;
+                l.history = History::default();
+                l.preview = None;
                 self.refresh_filter();
             }
             Err(e) => self.error(format!("Could not read the subtitles: {e}")),
@@ -249,14 +327,16 @@ impl App {
         let s = &self.search;
         let Some(l) = self.loaded.as_mut() else { return };
         let (mut hits, mut lines) = (0, 0);
-        for cue in &mut l.cues {
+        let mut changes = Vec::new();
+        for (i, cue) in l.cues.iter_mut().enumerate() {
             let (text, n) = search::replace_all(&cue.text, &s.query, &s.replacement, s.case_sensitive);
             if n > 0 {
-                cue.text = text;
+                changes.push(Change { cue: i, before: std::mem::replace(&mut cue.text, text), after: cue.text.clone() });
                 hits += n;
                 lines += 1;
             }
         }
+        l.history.record(changes, None);
         // The filtered list is left as it is, so the replaced lines stay visible for review.
         self.status = Some((false, format!("{hits} replacement(s) in {lines} line(s) — not saved yet.")));
     }
@@ -308,14 +388,92 @@ impl App {
 
     // ------------------------------------------------------------------ editing
 
+    /// Restores every line to what is in the file. This can be undone too.
     pub fn revert(&mut self) {
-        if let Some(l) = self.loaded.as_mut() {
-            for c in &mut l.cues {
-                c.text = c.original.clone();
-            }
+        let Some(l) = self.loaded.as_mut() else { return };
+        let mut changes = Vec::new();
+        for (i, cue) in l.cues.iter_mut().enumerate().filter(|(_, c)| c.is_modified()) {
+            let before = std::mem::replace(&mut cue.text, cue.original.clone());
+            changes.push(Change { cue: i, before, after: cue.text.clone() });
         }
+        l.history.record(changes, None);
         self.status = None;
         self.refresh_filter();
+    }
+
+    // ------------------------------------------------------------------ undo / redo
+
+    pub fn undo(&mut self) {
+        let Some(l) = self.loaded.as_mut() else { return };
+        if let Some(touched) = l.history.undo(&mut l.cues) {
+            self.reveal(&touched, "Undone");
+        }
+    }
+
+    pub fn redo(&mut self) {
+        let Some(l) = self.loaded.as_mut() else { return };
+        if let Some(touched) = l.history.redo(&mut l.cues) {
+            self.reveal(&touched, "Redone");
+        }
+    }
+
+    /// Reports an undo / redo and brings the first line it touched into view.
+    fn reveal(&mut self, touched: &[usize], done: &str) {
+        let Some(l) = self.loaded.as_ref() else { return };
+        let what = match touched {
+            [i] => format!("line {}", l.cues[*i].index),
+            _ => format!("{} lines", touched.len()),
+        };
+        let row = touched.first().and_then(|i| l.visible.iter().position(|v| v == i));
+        self.scroll_to = row.filter(|r| !self.shown_rows.contains(r));
+        self.status = Some((false, format!("{done}: {what}.")));
+    }
+
+    // ------------------------------------------------------------------ preview
+
+    /// What saving the pending changes would do (`None` if there are none). Nothing is written.
+    pub fn preview(&mut self) -> Option<Note> {
+        if !self.dirty() {
+            return None;
+        }
+        let allow_rewrite = self.allow_rewrite;
+        let l = self.loaded.as_mut()?;
+        let file = l.file.as_ref()?;
+        let mut key = DefaultHasher::new();
+        allow_rewrite.hash(&mut key);
+        let mut lines = 0;
+        for c in l.cues.iter().filter(|c| c.is_modified()) {
+            (c.index, &c.text).hash(&mut key);
+            lines += 1;
+        }
+        let key = key.finish();
+        if l.preview.as_ref().is_none_or(|p| p.0 != key) {
+            let planned = worker::plan(file, l.track, &l.cues, &[], None, &self.enc_name, true);
+            let mut note = describe(planned, allow_rewrite);
+            note.text = format!("To save: {lines} line(s). {}", note.text);
+            l.preview = Some((key, note));
+        }
+        l.preview.as_ref().map(|p| p.1.clone())
+    }
+
+    /// The same for the line being typed in the "add line" dialog, once it is complete.
+    pub fn preview_add(&mut self, form: &mut AddForm) -> Option<Note> {
+        let (start_ms, end_ms) = (subs::parse_time(&form.start)?, subs::parse_time(&form.end)?);
+        if end_ms <= start_ms || form.text.trim().is_empty() {
+            return None;
+        }
+        let allow_rewrite = self.allow_rewrite;
+        let l = self.loaded.as_ref()?;
+        let file = l.file.as_ref()?;
+        let mut key = DefaultHasher::new();
+        (start_ms, end_ms, &form.text, allow_rewrite).hash(&mut key);
+        let key = key.finish();
+        if form.preview.as_ref().is_none_or(|p| p.0 != key) {
+            let line = worker::NewLine { start_ms, end_ms, text: form.text.clone() };
+            let planned = worker::plan(file, l.track, &l.cues, &[], Some(&line), &self.enc_name, true);
+            form.preview = Some((key, describe(planned, allow_rewrite)));
+        }
+        form.preview.as_ref().map(|p| p.1.clone())
     }
 
     /// A blank "add line" form, placed right after the ticked line, or else after the last one.
@@ -483,5 +641,17 @@ impl App {
     pub fn save_and_quit(&mut self, ctx: &egui::Context) {
         self.quit_after_save = true;
         self.save(ctx);
+    }
+}
+
+/// Turns a plan computed with the shift allowed into a message for the current setting.
+fn describe(planned: Result<edit::Plan, String>, allow_rewrite: bool) -> Note {
+    match planned {
+        Err(text) => Note { tone: Tone::Error, text },
+        Ok(plan) if plan.level != edit::Level::Rewrite => Note { tone: Tone::Good, text: plan.summary() },
+        Ok(plan) => {
+            let ask = if allow_rewrite { "" } else { " Tick \"Allow shifting the end of the file\" first." };
+            Note { tone: Tone::Warning, text: plan.summary() + ask }
+        }
     }
 }
