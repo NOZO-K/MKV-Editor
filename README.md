@@ -9,6 +9,7 @@ A multi-GB video does not have to be copied: only the few bytes of the edited li
 | **Interfaces** | Desktop app (drag & drop) · `mkvsub` command-line tool |
 | **Language** | Rust (egui / eframe for the window) |
 | **Safety** | Every write is journaled and can be rolled back after a crash |
+| **License** | [GPL 3.0](#license) |
 
 ---
 
@@ -23,6 +24,7 @@ A multi-GB video does not have to be copied: only the few bytes of the edited li
 7. [Supported files](#supported-files)
 8. [Project structure](#project-structure)
 9. [Tests](#tests)
+10. [License](#license)
 
 ---
 
@@ -302,3 +304,12 @@ which must report an error and never crash. For a longer campaign (slow, each wr
 ```bash
 ROBUSTNESS_ITERS=2500 cargo test -p subs --test robustness
 ```
+
+---
+
+## License
+
+Copyright © 2026 NOZO-K
+
+This program is free software: you can redistribute it and modify it under the terms of the
+[GNU General Public License, version 3](LICENSE). It comes without any warranty.

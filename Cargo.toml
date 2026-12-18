@@ -5,3 +5,4 @@ members = ["crates/ebml", "crates/mkv", "crates/edit", "crates/subs", "crates/cl
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
+license = "GPL-3.0-only"
