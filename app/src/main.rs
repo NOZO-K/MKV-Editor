@@ -1,5 +1,8 @@
 //! Minimal drag & drop GUI: drop a .mkv file, view/edit its text subtitles in place.
 
+// No console window behind the application on Windows (kept in debug builds, for messages).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod fonts;
 mod history;
@@ -18,7 +21,10 @@ use std::path::Path;
 fn main() -> eframe::Result {
     let mut options = eframe::NativeOptions {
         // Fills the screen at launch; the inner size is what "restore" goes back to.
-        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 700.0]).with_min_inner_size(ui::MIN_WINDOW)
+        viewport: egui::ViewportBuilder::default()
+            .with_title(concat!("MKV Subtitle Editor ", env!("CARGO_PKG_VERSION")))
+            .with_inner_size([1080.0, 700.0])
+            .with_min_inner_size(ui::MIN_WINDOW)
             .with_maximized(true)
             .with_drag_and_drop(true),
         ..Default::default()

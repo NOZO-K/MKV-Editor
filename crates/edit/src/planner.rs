@@ -47,6 +47,15 @@ pub struct Insert {
     pub data: Vec<u8>,
 }
 
+/// New times for a line of the file, in timestamp-scale ticks.
+#[derive(Debug, Clone, Copy)]
+pub struct Retime {
+    pub block: SubtitleBlock,
+    pub timestamp: i64,
+    /// `None`: no duration, only for a line that has none.
+    pub duration: Option<u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     /// Nothing to write.
@@ -231,16 +240,109 @@ fn element(id: u8, payload: &[u8]) -> Vec<u8> {
     block_bytes(id, &[], payload)
 }
 
-fn new_block_group(ins: &Insert, rel: i16) -> Result<Vec<u8>, Error> {
-    let mut block = write_size(ins.track, min_size_len(ins.track))?;
+/// A BlockGroup to write: a new line, or one taken from elsewhere in the file.
+struct NewGroup {
+    track: u64,
+    timestamp: i64,
+    duration: Option<u64>,
+    data: Vec<u8>,
+    flags: u8,
+    /// Other children of the group, already encoded.
+    extra: Vec<u8>,
+}
+
+fn new_block_group(g: &NewGroup, rel: i16) -> Result<Vec<u8>, Error> {
+    let mut block = write_size(g.track, min_size_len(g.track))?;
     block.extend(rel.to_be_bytes());
-    block.push(0); // flags: no lacing
-    block.extend_from_slice(&ins.data);
-    let dur = ins.duration.to_be_bytes();
-    let skip = (ins.duration.leading_zeros() as usize / 8).min(7);
+    block.push(g.flags);
+    block.extend_from_slice(&g.data);
     let mut group = element(ids::BLOCK as u8, &block);
-    group.extend(element(ids::BLOCK_DURATION as u8, &dur[skip..]));
+    if let Some(duration) = g.duration {
+        let skip = (duration.leading_zeros() as usize / 8).min(7);
+        group.extend(element(ids::BLOCK_DURATION as u8, &duration.to_be_bytes()[skip..]));
+    }
+    group.extend_from_slice(&g.extra);
     Ok(element(ids::BLOCK_GROUP as u8, &group))
+}
+
+/// What a BlockGroup holds besides its Block and duration (such as WebVTT cue settings), as is.
+fn other_children(buf: &[u8], b: &SubtitleBlock) -> Vec<u8> {
+    if b.container.offset == b.block.offset {
+        return Vec::new(); // SimpleBlock
+    }
+    let rebuilt = [ids::BLOCK, ids::BLOCK_DURATION, ids::CRC32, ID_VOID];
+    ebml::children(buf, b.container.data_offset(), b.container.end)
+        .flatten()
+        .filter(|c| !rebuilt.contains(&c.id))
+        .flat_map(|c| buf[c.offset as usize..c.end as usize].iter().copied())
+        .collect()
+}
+
+/// The BlockDuration element of a line, if it has one.
+fn duration_element(buf: &[u8], b: &SubtitleBlock) -> Option<ebml::Header> {
+    if b.container.offset == b.block.offset {
+        return None;
+    }
+    ebml::children(buf, b.container.data_offset(), b.container.end).flatten().find(|c| c.id == ids::BLOCK_DURATION)
+}
+
+/// Time of the block held by a child of a Cluster starting at `cluster`, if it is one.
+fn block_time(buf: &[u8], el: &ebml::Header, cluster: u64) -> Option<i64> {
+    let block = match el.id {
+        ids::SIMPLE_BLOCK => *el,
+        ids::BLOCK_GROUP => ebml::children(buf, el.data_offset(), el.end).flatten().find(|c| c.id == ids::BLOCK)?,
+        _ => return None,
+    };
+    let info = mkv::parse_block(&buf[block.data_offset() as usize..block.end as usize])?;
+    Some((cluster as i64).saturating_add(info.rel_timecode as i64))
+}
+
+/// How far (in ns) a retimed line may stay stored ahead of its time: a player holds a line read
+/// early until it is due, and only a seek landing in between can miss it.
+const EARLY_TOLERANCE_NS: u64 = 5_000_000_000;
+
+/// Whether a line can stay where it is with its new times: its BlockGroup can express them, and
+/// the data around it is not so much later (the line would be read too late) or earlier.
+fn stays(file: &MkvFile, r: &Retime) -> bool {
+    let (buf, b) = (file.bytes(), &r.block);
+    if r.duration != b.duration {
+        let fits = r.duration.zip(duration_element(buf, b)).is_some_and(|(value, el)| {
+            let width = el.data_len();
+            (1..=8).contains(&width) && (width == 8 || value >> (8 * width) == 0)
+        });
+        if !fits {
+            return false;
+        }
+    }
+    if r.timestamp == b.timestamp {
+        return true;
+    }
+    let Some(cluster) = file.clusters.iter().find(|c| c.header.offset == b.cluster.offset) else { return false };
+    let start = cluster.timestamp;
+    if i16::try_from(r.timestamp.saturating_sub(start as i64)).is_err() {
+        return false;
+    }
+    let ticks = |ns: u64| (ns / file.timestamp_scale.max(1)) as i64;
+    // The latest time stored before the line, and the earliest one stored after it.
+    let mut before = start as i64;
+    let mut after = file.clusters.iter().filter(|c| c.timestamp > start).map(|c| c.timestamp as i64).min().unwrap_or(i64::MAX);
+    for el in ebml::children(buf, b.cluster.data_offset(), b.cluster.end).flatten() {
+        if el.offset == b.container.offset {
+            continue;
+        }
+        let Some(time) = block_time(buf, &el, start) else { continue };
+        if el.offset < b.container.offset {
+            before = before.max(time);
+        } else {
+            after = after.min(time);
+        }
+    }
+    // A change is never refused for something it improves.
+    if r.timestamp < b.timestamp {
+        before <= r.timestamp.saturating_add(ticks(LATE_TOLERANCE_NS))
+    } else {
+        r.timestamp <= after.saturating_add(ticks(EARLY_TOLERANCE_NS))
+    }
 }
 
 /// The same BlockGroup with its size field one byte wider, for a room that would otherwise be
@@ -262,7 +364,7 @@ fn widen_group(group: &[u8]) -> Result<Vec<u8>, Error> {
 /// plan already use in it.
 fn place_insert(
     file: &MkvFile,
-    ins: &Insert,
+    ins: &NewGroup,
     taken: &[Op],
     freed: &HashSet<u64>,
     filled: &HashMap<u64, usize>,
@@ -320,15 +422,7 @@ fn place_insert(
                 }
             }
         }
-        let block = match el.id {
-            ids::SIMPLE_BLOCK => Some(el),
-            ids::BLOCK_GROUP => ebml::children(buf, el.data_offset(), el.end).flatten().find(|c| c.id == ids::BLOCK),
-            _ => None,
-        };
-        let Some(info) = block.and_then(|b| mkv::parse_block(&buf[b.data_offset() as usize..b.end as usize])) else {
-            continue;
-        };
-        let ts = (cluster.timestamp as i64).saturating_add(info.rel_timecode as i64);
+        let Some(ts) = block_time(buf, &el, cluster.timestamp) else { continue };
         if insert_at.is_none() && ts > ins.timestamp {
             insert_at = Some(el.offset);
         }
@@ -363,12 +457,14 @@ pub struct Options {
     pub compact_deletions: bool,
 }
 
-/// Cues entries that point at a deleted block become stale: neutralise them with a same-length
-/// Void (the whole CuePoint when all its positions are stale, else just the stale positions).
-fn cue_voids(file: &MkvFile, deletes: &[SubtitleBlock]) -> Result<Vec<Op>, Error> {
+/// Cues entries that point at a line that is removed or starts at another time (`gone`) become
+/// stale: neutralise them with a same-length Void (the whole CuePoint when all its positions are
+/// stale, else just the stale positions). A line that only lasts longer or shorter (`resized`)
+/// keeps its entry, without the duration.
+fn cue_voids(file: &MkvFile, gone: &[SubtitleBlock], resized: &[SubtitleBlock]) -> Result<Vec<Op>, Error> {
     let buf = file.bytes();
     let base = file.segment().data_offset();
-    let hit = |abs: u64| deletes.iter().any(|d| abs >= d.container.offset && abs < d.container.end);
+    let among = |blocks: &[SubtitleBlock], abs: u64| blocks.iter().any(|d| abs >= d.container.offset && abs < d.container.end);
     let mut out = Vec::new();
     for top in file.top_level.iter().filter(|h| h.id == ids::CUES) {
         for cp in ebml::children(buf, top.data_offset(), top.end).flatten().filter(|c| c.id == ids::CUE_POINT) {
@@ -376,8 +472,11 @@ fn cue_voids(file: &MkvFile, deletes: &[SubtitleBlock]) -> Result<Vec<Op>, Error
             let mut stale = Vec::new();
             for tp in ebml::children(buf, cp.data_offset(), cp.end).flatten().filter(|t| t.id == ids::CUE_TRACK_POSITIONS) {
                 all += 1;
-                let (mut cl, mut rel) = (None, None);
+                let (mut cl, mut rel, mut duration) = (None, None, None);
                 for f in ebml::children(buf, tp.data_offset(), tp.end).flatten() {
+                    if f.id == ids::CUE_DURATION {
+                        duration = Some(f);
+                    }
                     let v = ebml::read_uint(&buf[f.data_offset() as usize..f.end as usize]);
                     match f.id {
                         ids::CUE_CLUSTER_POSITION => cl = Some(v),
@@ -391,8 +490,10 @@ fn cue_voids(file: &MkvFile, deletes: &[SubtitleBlock]) -> Result<Vec<Op>, Error
                         let h = read_header(buf, base.saturating_add(c), buf.len() as u64).ok()?;
                         Some(h.data_offset().saturating_add(r))
                     });
-                if target.is_some_and(hit) {
+                if target.is_some_and(|t| among(gone, t)) {
                     stale.push(tp);
+                } else if let Some(d) = duration.filter(|_| target.is_some_and(|t| among(resized, t))) {
+                    out.push(Op { start: d.offset, end: d.end, bytes: void_bytes((d.end - d.offset) as usize)? });
                 }
             }
             let victims = if !stale.is_empty() && stale.len() == all { vec![cp] } else { stale };
@@ -422,6 +523,19 @@ pub fn plan_full(
     inserts: &[Insert],
     opts: Options,
 ) -> Result<Plan, Error> {
+    plan_retimed(file, edits, deletes, inserts, &[], opts)
+}
+
+/// `plan_full`, plus new times for lines of the file. A line is patched where it is when that
+/// still suits its new times, and otherwise taken out and written again like a new one.
+pub fn plan_retimed(
+    file: &MkvFile,
+    edits: &[Edit],
+    deletes: &[SubtitleBlock],
+    inserts: &[Insert],
+    retimes: &[Retime],
+    opts: Options,
+) -> Result<Plan, Error> {
     let allow_rewrite = opts.allow_rewrite;
     let buf = file.bytes();
     let orig_len = buf.len() as u64;
@@ -429,12 +543,50 @@ pub fn plan_full(
     let mut cluster_delta: BTreeMap<u64, i64> = BTreeMap::new();
     let mut grown = 0usize;
 
-    // --- A0. deletions ----------------------------------------------------------------------
-    let cue_void_ops = if deletes.is_empty() { Vec::new() } else { cue_voids(file, deletes)? };
+    // --- A0. retimed lines: patched where they are, or moved -----------------------------------
+    let deleted: HashSet<u64> = deletes.iter().map(|d| d.block.offset).collect();
+    let mut gone = deletes.to_vec(); // every line leaving its place
+    let mut moved = Vec::new();
+    let mut restarted = Vec::new();
+    let mut resized = Vec::new();
+    // New timecodes of the lines that stay, by position in the file.
+    let mut timecodes: BTreeMap<u64, [u8; 2]> = BTreeMap::new();
+    let mut seen = deleted; // one change of times per line, none for a deleted one
+    for r in retimes.iter().filter(|r| seen.insert(r.block.block.offset)) {
+        let b = &r.block;
+        if (r.timestamp, r.duration) == (b.timestamp, b.duration) {
+            continue;
+        }
+        if !stays(file, r) {
+            gone.push(*b);
+            moved.push(r);
+            continue;
+        }
+        if r.duration != b.duration {
+            let (Some(value), Some(el)) = (r.duration, duration_element(buf, b)) else {
+                return Err(Error::Unsupported("a line cannot lose its duration"));
+            };
+            let width = el.data_len() as usize;
+            ops.push(Op { start: el.data_offset(), end: el.end, bytes: value.to_be_bytes()[8 - width..].to_vec() });
+        }
+        if r.timestamp == b.timestamp {
+            resized.push(*b);
+        } else {
+            let relative = i16::from_be_bytes([buf[b.text_offset as usize - 3], buf[b.text_offset as usize - 2]]);
+            let cluster = b.timestamp.saturating_sub(relative as i64);
+            let rel = i16::try_from(r.timestamp.saturating_sub(cluster)).map_err(|_| Error::NoCluster { timestamp: r.timestamp })?;
+            timecodes.insert(b.text_offset - 3, rel.to_be_bytes());
+            restarted.push(*b);
+        }
+    }
+
+    // --- A1. deletions ----------------------------------------------------------------------
+    let stale: Vec<SubtitleBlock> = gone.iter().chain(&restarted).copied().collect();
+    let cue_void_ops = if stale.is_empty() && resized.is_empty() { Vec::new() } else { cue_voids(file, &stale, &resized)? };
     // Without compaction, the deleted lines become Voids further down, once the new lines have
     // had a chance to take their place.
     let mut freed = HashSet::new();
-    for d in deletes {
+    for d in &gone {
         let c = &d.container;
         if opts.compact_deletions {
             ops.push(Op { start: c.offset, end: c.end, bytes: Vec::new() });
@@ -447,14 +599,19 @@ pub fn plan_full(
     ops.extend(cue_void_ops.iter().cloned());
 
     // --- A. block edits -------------------------------------------------------------------
-    let deleted: HashSet<u64> = deletes.iter().map(|d| d.block.offset).collect();
-    for e in edits.iter().filter(|e| !deleted.contains(&e.block.block.offset)) {
+    let left: HashSet<u64> = gone.iter().map(|d| d.block.offset).collect();
+    for e in edits.iter().filter(|e| !left.contains(&e.block.block.offset)) {
         let b = &e.block;
         let orig_data = &buf[b.text_offset as usize..(b.text_offset + b.text_len) as usize];
         if orig_data == e.new_data.as_slice() {
             continue;
         }
-        let hdr = &buf[b.block.data_offset() as usize..b.text_offset as usize];
+        let mut hdr = buf[b.block.data_offset() as usize..b.text_offset as usize].to_vec();
+        if let Some(timecode) = timecodes.remove(&(b.text_offset - 3)) {
+            let at = hdr.len() - 3;
+            hdr[at..at + 2].copy_from_slice(&timecode);
+        }
+        let hdr = hdr.as_slice();
         let (start, end) = (b.block.offset, region_end(buf, b));
         if let Some(bytes) = fit_in_region(b.block.id as u8, hdr, &e.new_data, (end - start) as usize) {
             ops.push(Op { start, end, bytes });
@@ -477,12 +634,31 @@ pub fn plan_full(
         *cluster_delta.entry(b.cluster.offset).or_default() += d_total;
     }
 
-    // --- A2. new lines --------------------------------------------------------------------
-    let mut ordered: Vec<&Insert> = inserts.iter().collect();
+    // Retimed lines that stay and whose text does not change.
+    ops.extend(timecodes.into_iter().map(|(at, bytes)| Op { start: at, end: at + 2, bytes: bytes.to_vec() }));
+
+    // --- A2. new and moved lines ------------------------------------------------------------
+    let mut ordered: Vec<NewGroup> = inserts
+        .iter()
+        .map(|i| NewGroup { track: i.track, timestamp: i.timestamp, duration: Some(i.duration), data: i.data.clone(), flags: 0, extra: Vec::new() })
+        .collect();
+    for r in moved {
+        let b = &r.block;
+        let text = || buf[b.text_offset as usize..(b.text_offset + b.text_len) as usize].to_vec();
+        let edited = edits.iter().find(|e| e.block.block.offset == b.block.offset);
+        ordered.push(NewGroup {
+            track: b.track,
+            timestamp: r.timestamp,
+            duration: r.duration,
+            data: edited.map_or_else(text, |e| e.new_data.clone()),
+            flags: buf[b.text_offset as usize - 1] & 0x08, // "invisible"; no lacing
+            extra: other_children(buf, b),
+        });
+    }
     ordered.sort_by_key(|i| i.timestamp);
     let mut filled = HashMap::new();
-    for ins in ordered {
-        let (cluster, slot) = place_insert(file, ins, &ops, &freed, &filled)?;
+    for group in &ordered {
+        let (cluster, slot) = place_insert(file, group, &ops, &freed, &filled)?;
         let delta = slot.bytes.len() as i64 - (slot.end - slot.start) as i64;
         if delta != 0 {
             grown += 1;
@@ -495,8 +671,8 @@ pub fn plan_full(
         ops.push(Op { start: slot.start, end: slot.end, bytes: slot.bytes });
     }
 
-    // --- A3. deleted lines that no new line has replaced -----------------------------------
-    for d in deletes {
+    // --- A3. places left that no new line has taken -------------------------------------------
+    for d in &gone {
         let c = &d.container;
         if freed.contains(&c.offset) && !ops.iter().any(|o| o.start <= c.offset && c.end <= o.end) {
             ops.push(Op { start: c.offset, end: c.end, bytes: void_bytes((c.end - c.offset) as usize)? });
@@ -619,6 +795,38 @@ pub fn plan_full(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_group_keeps_its_other_children() {
+        let additions = element_wide(&[0x75, 0xA1], b"cue settings");
+        let mut group = element(ids::BLOCK as u8, &[0x83, 0, 0, 0, b'x']);
+        group.extend(element(ids::BLOCK_DURATION as u8, &[100]));
+        group.extend(&additions);
+        group.extend(void_bytes(4).unwrap());
+        let buf = element(ids::BLOCK_GROUP as u8, &group);
+        let container = read_header(&buf, 0, buf.len() as u64).unwrap();
+        let block = read_header(&buf, container.data_offset(), container.end).unwrap();
+        let b = SubtitleBlock {
+            track: 3,
+            timestamp: 0,
+            duration: Some(100),
+            container,
+            block,
+            parent_end: container.end,
+            cluster: container,
+            text_offset: block.end - 1,
+            text_len: 1,
+        };
+        assert_eq!(other_children(&buf, &b), additions);
+    }
+
+    /// An element whose ID takes two bytes.
+    fn element_wide(id: &[u8], payload: &[u8]) -> Vec<u8> {
+        let mut v = id.to_vec();
+        v.extend(write_size(payload.len() as u64, 1).unwrap());
+        v.extend_from_slice(payload);
+        v
+    }
 
     #[test]
     fn void_sizes() {

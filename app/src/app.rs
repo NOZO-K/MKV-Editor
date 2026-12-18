@@ -49,6 +49,32 @@ impl Draft {
     }
 }
 
+/// The times of a line of the file, as typed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Times {
+    pub start: String,
+    /// Empty for a line without duration.
+    pub end: String,
+}
+
+impl Times {
+    /// Those in the file.
+    pub fn of(cue: &Cue) -> Self {
+        let end = cue.duration_ms.map(|d| subs::format_time(cue.start_ms.saturating_add(d)));
+        Self { start: subs::format_time(cue.start_ms), end: end.unwrap_or_default() }
+    }
+
+    /// Start and end, if valid and in order. A line without duration may keep no end.
+    pub fn parse(&self, cue: &Cue) -> worker::NewTimes {
+        let start = subs::parse_time(&self.start)?;
+        if self.end.trim().is_empty() && cue.duration_ms.is_none() {
+            return Some((start, None));
+        }
+        let end = subs::parse_time(&self.end).filter(|&end| end > start)?;
+        Some((start, Some(end)))
+    }
+}
+
 pub struct Loaded {
     pub path: PathBuf,
     /// `None` while the file is being saved.
@@ -61,6 +87,8 @@ pub struct Loaded {
     pub caps: Vec<usize>,
     /// Lines of the file to be removed when saving.
     pub deleted: Vec<bool>,
+    /// New times of lines of the file; `None`: as in the file.
+    pub times: Vec<Option<Times>>,
     /// Lines to be added when saving.
     pub drafts: Vec<Draft>,
     /// Rows whose checkbox is ticked.
@@ -109,9 +137,33 @@ impl Loaded {
         self.visible = self.rows().into_iter().filter(|r| !matches!(r, Row::Cue(i) if !shown.contains(i))).collect();
     }
 
+    /// Whether line `i` of the file has a new text or new times.
+    fn is_edited(&self, i: usize) -> bool {
+        self.cues[i].is_modified() || self.times[i].is_some()
+    }
+
+    /// Start and end of line `i` as they will be saved (as in the file while being typed).
+    fn start_end(&self, i: usize) -> (i64, Option<i64>) {
+        let cue = &self.cues[i];
+        let typed = self.times[i].as_ref().and_then(|t| t.parse(cue));
+        typed.unwrap_or_else(|| (cue.start_ms, cue.duration_ms.map(|d| cue.start_ms.saturating_add(d))))
+    }
+
+    /// The new times of each line, or the first line whose times cannot be written and why.
+    fn new_times(&self, lang: Lang) -> Result<Vec<worker::NewTimes>, (Row, Note)> {
+        let parse = |(i, typed): (usize, &Option<Times>)| match typed.as_ref().filter(|_| !self.deleted[i]) {
+            None => Ok(None),
+            Some(t) => t.parse(&self.cues[i]).map(Some).ok_or_else(|| {
+                let text = fill(lang.line_times(), &[("n", &self.cues[i].index)]);
+                (Row::Cue(i), Note { tone: Tone::Error, text })
+            }),
+        };
+        self.times.iter().enumerate().map(parse).collect()
+    }
+
     /// Pending changes: (edited, added, deleted).
     pub fn counts(&self) -> (usize, usize, usize) {
-        let edited = self.cues.iter().zip(&self.deleted).filter(|(c, d)| !**d && c.is_modified()).count();
+        let edited = (0..self.cues.len()).filter(|&i| !self.deleted[i] && self.is_edited(i)).count();
         (edited, self.drafts.len(), self.deleted.iter().filter(|d| **d).count())
     }
 
@@ -120,6 +172,10 @@ impl Loaded {
         match change {
             Change::Text { cue, before, after } => {
                 self.cues[*cue].text.clone_from(if forward { after } else { before });
+                Row::Cue(*cue)
+            }
+            Change::Times { cue, before, after } => {
+                self.times[*cue].clone_from(if forward { after } else { before });
                 Row::Cue(*cue)
             }
             Change::Deleted { cue, after } => {
@@ -354,6 +410,7 @@ impl App {
             cues: vec![],
             caps: vec![],
             deleted: vec![],
+            times: vec![],
             drafts: vec![],
             selected: vec![],
             anchor: None,
@@ -422,6 +479,7 @@ impl App {
                     .map(|e| e.name())
                     .filter(|n| *n != enc.name());
                 l.deleted = vec![false; cues.len()];
+                l.times = vec![None; cues.len()];
                 l.drafts.clear();
                 l.selected = vec![false; cues.len()];
                 l.anchor = None;
@@ -573,8 +631,8 @@ impl App {
         let (anchor, order, start) = match row {
             Some(Row::Cue(i)) => {
                 let first = l.drafts.iter().filter(|d| d.after == Some(i)).map(|d| d.order).min_by(f64::total_cmp);
-                let c = &l.cues[i];
-                (Some(i), first.map_or(0.0, |o| o - 1.0), c.start_ms + c.duration_ms.unwrap_or(NEW_LINE_MS))
+                let (start, end) = l.start_end(i);
+                (Some(i), first.map_or(0.0, |o| o - 1.0), end.unwrap_or(start + NEW_LINE_MS))
             }
             Some(Row::New(id)) => match l.drafts.iter().find(|d| d.id == id) {
                 Some(d) => {
@@ -589,7 +647,7 @@ impl App {
         };
         // Stop where the next line starts, if there is room before it.
         let following = anchor.map_or(0, |i| i + 1);
-        let next_start = (following..l.cues.len()).find(|&i| !l.deleted[i]).map(|i| l.cues[i].start_ms);
+        let next_start = (following..l.cues.len()).find(|&i| !l.deleted[i]).map(|i| l.start_end(i).0);
         let end = next_start.filter(|&n| n > start).map_or(start + NEW_LINE_MS, |n| n.min(start + NEW_LINE_MS));
         let draft = Draft {
             id: l.next_id,
@@ -645,6 +703,9 @@ impl App {
         for (i, cue) in l.cues.iter().enumerate() {
             if cue.is_modified() {
                 changes.push(Change::Text { cue: i, before: cue.text.clone(), after: cue.original.clone() });
+            }
+            if let Some(times) = &l.times[i] {
+                changes.push(Change::Times { cue: i, before: Some(times.clone()), after: None });
             }
             if l.deleted[i] {
                 changes.push(Change::Deleted { cue: i, after: false });
@@ -712,15 +773,20 @@ impl App {
         for c in l.cues.iter().filter(|c| c.is_modified()) {
             (c.index, &c.text).hash(&mut key);
         }
+        for (i, t) in l.times.iter().enumerate() {
+            if let Some(t) = t {
+                (i, &t.start, &t.end).hash(&mut key);
+            }
+        }
         for d in &l.drafts {
             (d.id, &d.start, &d.end, &d.text).hash(&mut key);
         }
         let key = key.finish();
         if l.preview.as_ref().is_none_or(|p| p.0 != key) {
-            let note = match l.new_lines(lang) {
+            let note = match l.new_times(lang).and_then(|times| Ok((times, l.new_lines(lang)?))) {
                 Err((_, note)) => note,
-                Ok(new_lines) => {
-                    let changes = worker::Changes { cues: &l.cues, delete: &l.deleted, new_lines: &new_lines };
+                Ok((times, new_lines)) => {
+                    let changes = worker::Changes { cues: &l.cues, times: &times, delete: &l.deleted, new_lines: &new_lines };
                     let planned = worker::plan(file, l.track, &changes, &self.enc_name, true, lang);
                     describe(lang, planned, l.counts())
                 }
@@ -753,8 +819,20 @@ impl App {
         let Some(l) = self.loaded.as_ref() else { return };
         let Some(file) = l.file.as_ref() else { return };
         let Some(t) = file.tracks.iter().find(|t| t.number == l.track) else { return };
-        let kept: Vec<Cue> = l.cues.iter().zip(&l.deleted).filter(|(_, d)| !**d).map(|(c, _)| c.clone()).collect();
-        let mut lines: Vec<subs::ExportLine> = kept.iter().map(subs::ExportLine::from).collect();
+        let times = match l.new_times(lang) {
+            Ok(times) => times,
+            Err((_, note)) => return self.error(note.text),
+        };
+        let (mut kept, mut lines) = (Vec::new(), Vec::new());
+        for (i, cue) in l.cues.iter().enumerate().filter(|(i, _)| !l.deleted[*i]) {
+            let mut line = subs::ExportLine::from(cue);
+            if let Some((start, end)) = times[i] {
+                line.start_ms = start;
+                line.duration_ms = end.map(|end| end - start);
+            }
+            lines.push(line);
+            kept.push(cue.clone());
+        }
         let mut inserts = Vec::new();
         // A new line still empty is left out; one with text but wrong times is an error.
         for d in l.drafts.iter().filter(|d| !d.text.trim().is_empty()) {
@@ -790,7 +868,8 @@ impl App {
         if self.saving() || !self.dirty() {
             return;
         }
-        if let Some(Err((row, note))) = self.loaded.as_ref().map(|l| l.new_lines(self.lang)) {
+        let checked = self.loaded.as_ref().map(|l| l.new_times(self.lang).and_then(|_| l.new_lines(self.lang)));
+        if let Some(Err((row, note))) = checked {
             self.quit_after_save = false;
             self.focus = Some(row);
             self.show(row);
@@ -815,7 +894,7 @@ impl App {
         let encoding = subs::encoding_by_name(&self.enc_name).name();
         let lang = self.lang;
         let Some(l) = self.loaded.as_mut() else { return };
-        let Ok(new_lines) = l.new_lines(lang) else { return };
+        let (Ok(times), Ok(new_lines)) = (l.new_times(lang), l.new_lines(lang)) else { return };
         let Some(file) = l.file.take() else { return };
         let added_at_ms = new_lines.first().map(|n| n.start_ms);
         let request = worker::Request {
@@ -823,6 +902,7 @@ impl App {
             file,
             track: l.track,
             cues: l.cues.clone(),
+            times,
             delete: l.deleted.clone(),
             new_lines,
             encoding,

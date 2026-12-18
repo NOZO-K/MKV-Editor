@@ -210,6 +210,7 @@ strings! {
     col_text: ["文本", "Text", "Texte", "Text", "Testo", "テキスト", "Texto", "Texto"],
     col_time: ["时间", "Time", "Temps", "Zeit", "Tempo", "時間", "Tempo", "Tiempo"],
     delete_line: ["删除第 {n} 行", "Delete line {n}", "Supprimer la ligne {n}", "Zeile {n} löschen", "Elimina la riga {n}", "{n} 行目を削除", "Excluir a linha {n}", "Eliminar la línea {n}"],
+    end_line: ["第 {n} 行的结束时间", "End of line {n}", "Fin de la ligne {n}", "Ende der Zeile {n}", "Fine della riga {n}", "{n} 行目の終了時間", "Fim da linha {n}", "Fin de la línea {n}"],
     end_new: ["新行的结束时间", "End of new line", "Fin de la nouvelle ligne", "Ende der neuen Zeile", "Fine della nuova riga", "新しい行の終了時間", "Fim da nova linha", "Fin de la línea nueva"],
     hidden_ticked: [
         "{n} 个勾选的行被筛选隐藏",
@@ -246,6 +247,7 @@ strings! {
         "{shown} de {total} linha(s) exibidas",
         "{shown} de {total} línea(s) visibles",
     ],
+    start_line: ["第 {n} 行的开始时间", "Start of line {n}", "Début de la ligne {n}", "Beginn der Zeile {n}", "Inizio della riga {n}", "{n} 行目の開始時間", "Início da linha {n}", "Inicio de la línea {n}"],
     start_new: ["新行的开始时间", "Start of new line", "Début de la nouvelle ligne", "Beginn der neuen Zeile", "Inizio della nuova riga", "新しい行の開始時間", "Início da nova linha", "Inicio de la línea nueva"],
     status_bad_bytes: ["⚠ 无效字节", "⚠ Invalid bytes", "⚠ Octets invalides", "⚠ Ungültige Bytes", "⚠ Byte non validi", "⚠ 無効なバイト", "⚠ Bytes inválidos", "⚠ Bytes no válidos"],
     status_deleted: ["× 已删除", "× Deleted", "× Supprimée", "× Gelöscht", "× Eliminata", "× 削除", "× Excluída", "× Eliminada"],
@@ -450,6 +452,7 @@ strings! {
         "No se pudo recuperar desde el diario: {e}",
     ],
     language: ["语言", "Language", "Langue", "Sprache", "Lingua", "言語", "Idioma", "Idioma"],
+    line_times: ["第 {n} 行：请使用 h:mm:ss.mmm 格式，结束时间须晚于开始时间。", "Line {n}: use h:mm:ss.mmm, with the end after the start.", "Ligne {n}\u{a0}: format h:mm:ss.mmm, la fin après le début.", "Zeile {n}: Format h:mm:ss.mmm, Ende nach Beginn.", "Riga {n}: formato h:mm:ss.mmm, con la fine dopo l'inizio.", "{n} 行目：h:mm:ss.mmm の形式で、終了は開始より後にしてください。", "Linha {n}: formato h:mm:ss.mmm, com o fim depois do início.", "Línea {n}: formato h:mm:ss.mmm, con el fin después del inicio."],
     list_separator: ["，", ", ", ", ", ", ", ", ", "、", ", ", ", "],
     marked_deleted: [
         "已将 {n} 行标记为删除：保存时从文件中移除。",

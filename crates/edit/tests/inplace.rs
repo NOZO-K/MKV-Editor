@@ -623,3 +623,101 @@ fn several_new_lines_share_the_space_of_a_deleted_one() {
     assert_eq!(texts(&path, SRT), ["Hello world", "one", "two", "three", "Third"]);
     assert_eq!(texts(&path, 4).len(), 2);
 }
+
+// ---------------------------------------------------------------- new times for existing lines
+
+/// (start, duration, text) of every line of `track`, in time order.
+fn timed(path: &Path, track: u64) -> Vec<(i64, u64, String)> {
+    let f = MkvFile::open(path).unwrap();
+    let mut blocks = f.subtitle_blocks(track).unwrap();
+    blocks.sort_by_key(|b| b.timestamp);
+    blocks.iter().map(|b| b.timestamp).zip(blocks.iter().map(|b| b.duration.unwrap())).zip(texts(path, track)).map(|((s, d), t)| (s, d, t)).collect()
+}
+
+fn line_of(f: &MkvFile, idx: usize) -> mkv::SubtitleBlock {
+    let mut blocks = f.subtitle_blocks(SRT).unwrap();
+    blocks.sort_by_key(|b| b.timestamp);
+    blocks[idx]
+}
+
+/// Gives line `idx` of the SRT track new times and writes the result; returns how.
+fn retime(path: &Path, idx: usize, timestamp: i64, duration: u64, text: Option<&str>, opts: edit::Options) -> Result<edit::Plan, edit::Error> {
+    let f = MkvFile::open(path).unwrap();
+    let block = line_of(&f, idx);
+    let edits: Vec<Edit> = text.map(|t| Edit { block, new_data: t.as_bytes().to_vec() }).into_iter().collect();
+    let p = edit::plan_retimed(&f, &edits, &[], &[], &[edit::Retime { block, timestamp, duration: Some(duration) }], opts)?;
+    drop(f);
+    apply(path, &p).unwrap();
+    Ok(p)
+}
+
+#[test]
+fn a_small_shift_is_patched_where_the_line_is() {
+    for name in ["sample.mkv", "crc.mkv"] {
+        let path = copy_to_tmp(name, &format!("retime_small_{name}"));
+        let before = fs::read(&path).unwrap();
+        let original = timed(&path, SRT);
+        let (start, duration, text) = original[1].clone();
+        // Later, earlier, then only the end.
+        for (new_start, new_duration) in [(start + 300, duration), (start - 200, duration + 500), (start - 200, 400)] {
+            let p = retime(&path, 1, new_start, new_duration, None, edit::Options::default()).unwrap();
+            assert_eq!((p.level, p.new_len), (Level::InPlace, before.len() as u64), "{name}");
+            assert_index_ok(&path);
+            assert_eq!(timed(&path, SRT)[1], (new_start, new_duration, text.clone()), "{name}");
+            assert_eq!(timed(&path, SRT)[0], original[0]);
+            assert_eq!(timed(&path, SRT)[2], original[2]);
+        }
+        let after = fs::read(&path).unwrap();
+        let changed = (0..before.len()).filter(|&i| before[i] != after[i]).count();
+        assert!(changed < 80, "{name}: {changed} bytes changed");
+    }
+}
+
+#[test]
+fn a_shift_and_a_new_text_are_written_together() {
+    let path = copy_to_tmp("sample.mkv", "retime_text.mkv");
+    let (start, duration, _) = timed(&path, SRT)[1].clone();
+    let p = retime(&path, 1, start + 100, duration, Some("Short"), edit::Options::default()).unwrap();
+    assert_eq!(p.level, Level::InPlace);
+    assert_index_ok(&path);
+    assert_eq!(timed(&path, SRT)[1], (start + 100, duration, "Short".into()));
+}
+
+#[test]
+fn a_line_moved_far_is_written_at_its_new_place() {
+    for (name, idx, to) in [("sample.mkv", 0, 6000), ("sample.mkv", 2, 100), ("crc.mkv", 0, 6000), ("crc.mkv", 2, 100)] {
+        let path = copy_to_tmp(name, &format!("retime_move_{to}_{name}"));
+        let original = timed(&path, SRT);
+        let video_and_ass = texts(&path, 4);
+        let p = retime(&path, idx, to, 900, None, rewrite_allowed()).unwrap();
+        assert_index_ok(&path);
+        let mut expected = original.clone();
+        let text = expected.remove(idx).2;
+        expected.push((to, 900, text));
+        expected.sort();
+        assert_eq!(timed(&path, SRT), expected, "{name} {to} {:?}", p.level);
+        assert_eq!(texts(&path, 4), video_and_ass);
+        let f = MkvFile::open(&path).unwrap();
+        assert_eq!(f.segment().end, f.bytes().len() as u64);
+        // It is stored in the cluster that covers its new time.
+        let moved = f.subtitle_blocks(SRT).unwrap().into_iter().find(|b| b.timestamp == to).unwrap();
+        let covering = f.clusters.iter().filter(|c| c.timestamp as i64 <= to).max_by_key(|c| c.timestamp).unwrap();
+        assert_eq!(moved.cluster.offset, covering.header.offset, "{name} {to}");
+    }
+}
+
+#[test]
+fn moving_a_line_that_shifts_the_file_needs_permission() {
+    let path = copy_to_tmp("sample.mkv", "retime_refused.mkv");
+    let original = fs::read(&path).unwrap();
+    assert!(matches!(retime(&path, 2, 100, 900, None, edit::Options::default()), Err(edit::Error::NoRoom { .. })));
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn unchanged_times_write_nothing() {
+    let path = copy_to_tmp("sample.mkv", "retime_same.mkv");
+    let (start, duration, _) = timed(&path, SRT)[1].clone();
+    let p = retime(&path, 1, start, duration, None, edit::Options::default()).unwrap();
+    assert_eq!(p.level, Level::None);
+}

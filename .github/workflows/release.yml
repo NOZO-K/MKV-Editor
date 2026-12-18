@@ -1,0 +1,122 @@
+name: Release
+
+on:
+  # A version is published by pushing its tag: vX.Y.Z.
+  push:
+    tags: ["v*.*.*"]
+  # Rehearsal from the Actions tab: tests and builds on every system, publishes nothing.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.ref_name }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  draft:
+    name: Check the version and draft the release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the history of main, to check where the tag points
+          persist-credentials: false
+
+      - name: Check the version and the changelog
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            scripts/release.sh check "$TAG"
+          else
+            scripts/release.sh check
+          fi
+
+      - name: Check that the tagged commit is on main
+        if: github.event_name == 'push'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - name: Draft the release
+        if: github.event_name == 'push'
+        run: |
+          state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$state" = false ]; then
+            echo "::error::$TAG is already published: a published version is never replaced."
+            exit 1
+          fi
+          if [ "$state" = none ]; then
+            scripts/release.sh notes > notes.md
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file notes.md
+          fi
+
+  build:
+    name: Test and build (${{ matrix.system }})
+    needs: draft
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        include:
+          - { system: linux, os: ubuntu-latest }
+          - { system: macos, os: macos-latest }
+          - { system: windows, os: windows-latest }
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the stable Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Add the Intel target
+        if: matrix.system == 'macos'
+        run: rustup target add x86_64-apple-darwin
+
+      - name: Run the tests
+        run: cargo test --workspace --locked
+
+      - name: Build and package
+        run: scripts/package.sh ${{ matrix.system }}
+
+      - name: Attach the archive to the draft
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/mkv-editor-* --clobber
+
+  publish:
+    name: Publish the release
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - name: Add the checksums
+        run: |
+          gh release download "$TAG" --pattern 'mkv-editor-*' --dir assets
+          (cd assets && sha256sum mkv-editor-* > SHA256SUMS)
+          gh release upload "$TAG" assets/SHA256SUMS --clobber
+
+      - name: Publish
+        run: gh release edit "$TAG" --draft=false

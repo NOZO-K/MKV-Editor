@@ -9,6 +9,7 @@ A multi-GB video does not have to be copied: only the few bytes of the edited li
 | **Interfaces** | Desktop app (drag & drop) · `mkvsub` command-line tool |
 | **Language** | Rust (egui / eframe for the window) |
 | **Safety** | Every write is journaled and can be rolled back after a crash |
+| **License** | [GPL 3.0](#license) |
 
 ---
 
@@ -23,11 +24,25 @@ A multi-GB video does not have to be copied: only the few bytes of the edited li
 7. [Supported files](#supported-files)
 8. [Project structure](#project-structure)
 9. [Tests](#tests)
+10. [Releases](#releases)
+11. [License](#license)
 
 ---
 
 ## Installation
 
+### Download
+Each version on the [Releases page](https://github.com/NOZO-K/MKV-Editor/releases) has one archive
+per system, holding `mkv-editor` and `mkvsub`; `SHA256SUMS` lets you check what you downloaded.
+The programs are not signed with a paid certificate, so the system warns about them:
+
+| System | Archive | First launch |
+|---|---|---|
+| macOS (Apple silicon and Intel) | `…-macos-universal.tar.gz` | In the extracted folder: `xattr -d com.apple.quarantine mkv-editor mkvsub` |
+| Windows (x86-64) | `…-windows-x86_64.zip` | **More info** → **Run anyway** |
+| Linux (x86-64, a distribution as recent as the latest Ubuntu) | `…-linux-x86_64.tar.gz` | No warning |
+
+### From source
 Install the `mkv-editor` command (once, and again after each update):
 
 ```bash
@@ -51,7 +66,7 @@ cargo run -p mkv-editor --release -- movie.mkv # or open it directly
 ```mermaid
 flowchart LR
     A[Open an .mkv<br/>drag & drop or Ctrl/⌘+O] --> B[Pick the subtitle track<br/>and the encoding]
-    B --> C[Edit, add,<br/>delete lines,<br/>with preview]
+    B --> C[Edit text and times,<br/>add, delete lines,<br/>with preview]
     C --> D[Save<br/>Ctrl/⌘+S]
     D --> E[(The .mkv is<br/>patched in place)]
 ```
@@ -59,7 +74,7 @@ flowchart LR
 1. Launch `mkv-editor` and drop a `.mkv` file into the window (any other file type is rejected).
 2. Choose the subtitle track. The encoding is detected (UTF-8 unless the bytes are not valid UTF-8);
    if the text looks wrong, pick another one. New and modified lines are written in that encoding.
-3. Edit, add and delete lines directly in the list. Everything stays **pending** until you save
+3. Edit text and times, add and delete lines directly in the list. Everything stays **pending** until you save
    (the track and encoding are locked meanwhile).
 4. Press **Ctrl+S** (**⌘S** on macOS): changes are written into the file. You are asked first only
    if the end of the file has to be rewritten.
@@ -81,6 +96,7 @@ reported by the engine, such as why a damaged file was rejected, stay in English
 | Action | How | Written when |
 |---|---|---|
 | ✏️ Edit a line | Click its text and type | On save (Ctrl/⌘+S) |
+| ⏱ Change a line's times | Click its start or end time and type | On save |
 | ➕ Add a line | **➕** on a row, **➕ Add line** or Ctrl/⌘+N, then type | On save |
 | 🗑 Delete lines | **🗑** on a row, or tick lines → **🗑 Delete (N)** | On save |
 | 🔍 Search / replace | Ctrl/⌘+F → filter, case matching, **Replace all** | On save |
@@ -92,8 +108,9 @@ Each pending change is marked by a colored bar **and** a word in the *Status* co
 
 | Status | Meaning |
 |---|---|
-| • Edited | The new text fits where the old one was |
+| • Edited | New times, or a new text that fits where the old one was |
 | ⚠ Longer | The end of the file will have to be shifted |
+| ⚠ Check times | A time is not `h:mm:ss.mmm`, or the end is not after the start: fix it before saving |
 | + New | A line that is not in the file yet |
 | × Deleted | Struck through, removed on save; **↺** on the row restores it |
 
@@ -111,6 +128,16 @@ Each pending change is marked by a colored bar **and** a word in the *Status* co
 While changes are pending, the bottom of the window says what saving will do: written in place,
 or end of the file shifted (and how much would be rewritten). In the second case, saving asks for
 confirmation.
+
+### ⏱ Changing times
+- Type the new start or end (`h:mm:ss.mmm`) in the *Time* column. Each line is changed on its own:
+  there is no shifting of the whole track.
+- A small shift is patched where the line is: a few bytes, and the file size does not change.
+- A line is **moved** inside the file when its place no longer suits its time, typically when it
+  starts more than 0.5 s earlier than before. It is then written like a new line, which may require
+  shifting the end of the file (you are asked first). WebVTT cue settings move with it.
+- A line whose start changes loses its Cues (index) entry.
+- The list is sorted again after saving.
 
 ### ➕ Adding a line
 - A new row appears under the line you were on, with its start and end times filled in; change
@@ -290,3 +317,37 @@ which must report an error and never crash. For a longer campaign (slow, each wr
 ```bash
 ROBUSTNESS_ITERS=2500 cargo test -p subs --test robustness
 ```
+
+---
+
+## Releases
+
+The version is written in one place, [`Cargo.toml`](Cargo.toml), and shared by every crate. What
+each version changes is listed in the [changelog](CHANGELOG.md): add a line under *Unreleased* with
+each change a user would notice.
+
+To publish a version:
+
+1. On a branch, run `scripts/release.sh prepare 0.2.0`: it sets the version and dates the changelog
+   entries. Commit, open a pull request, merge it.
+2. Tag the merged commit and push the tag:
+
+```bash
+git switch main && git pull
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The [Release workflow](.github/workflows/release.yml) then checks that the tag, the version and the
+changelog agree and that the commit is on `main`, runs the tests, builds the programs on the three
+systems and publishes them with the changelog entry as notes. A published version is never
+replaced. To try the builds without publishing anything, run the workflow by hand from the
+*Actions* tab.
+
+---
+
+## License
+
+Copyright © 2026 NOZO-K
+
+This program is free software: you can redistribute it and modify it under the terms of the
+[GNU General Public License, version 3](LICENSE). It comes without any warranty.

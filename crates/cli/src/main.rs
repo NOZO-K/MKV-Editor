@@ -207,6 +207,10 @@ fn verify(path: &Path) -> Result<(), mkv::Error> {
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
+    if matches!(args.get(1).map(String::as_str), Some("--version" | "-V")) {
+        println!("mkvsub {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let allow_rewrite = args.iter().any(|a| a == "--allow-rewrite");
     args.retain(|a| a != "--allow-rewrite");
     let mode = Mode { allow_rewrite, dry_run: args.iter().any(|a| a == "--dry-run") };
@@ -292,7 +296,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         _ => {
-            eprintln!("usage: mkvsub list <file.mkv>\n       mkvsub dump <file.mkv> <track-number>\n       mkvsub set <file.mkv> <track> <cue#> <text> [encoding] [--allow-rewrite]   (edits IN PLACE)\n       mkvsub delete <file.mkv> <track> <cue#> [--compact] [--allow-rewrite]   (default: space becomes a Void)\n       mkvsub add <file.mkv> <track> <start> <end> <text> [--allow-rewrite]\n       (add --encoding <name> to dump/set/add/export; detected from the track by default)\n       (add --dry-run to set/delete/add to see what would be written, without writing)\n       mkvsub export <file.mkv> <track> <output.srt|ass|ssa|vtt> [encoding]\n       mkvsub verify <file.mkv>   (cluster CRC check)");
+            eprintln!("usage: mkvsub list <file.mkv>\n       mkvsub dump <file.mkv> <track-number>\n       mkvsub set <file.mkv> <track> <cue#> <text> [encoding] [--allow-rewrite]   (edits IN PLACE)\n       mkvsub delete <file.mkv> <track> <cue#> [--compact] [--allow-rewrite]   (default: space becomes a Void)\n       mkvsub add <file.mkv> <track> <start> <end> <text> [--allow-rewrite]\n       (add --encoding <name> to dump/set/add/export; detected from the track by default)\n       (add --dry-run to set/delete/add to see what would be written, without writing)\n       mkvsub export <file.mkv> <track> <output.srt|ass|ssa|vtt> [encoding]\n       mkvsub verify <file.mkv>   (cluster CRC check)\n       mkvsub --version");
             return ExitCode::from(2);
         }
     };
