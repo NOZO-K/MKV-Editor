@@ -235,3 +235,6 @@ cargo test --workspace
 ```
 
 Covers the core and the interface, driven without a window (`egui_kittest`).
+
+The [CI workflow](.github/workflows/ci.yml) runs Clippy and the tests on Linux, macOS and Windows
+on every push and pull request.
