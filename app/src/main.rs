@@ -14,7 +14,8 @@ use std::{path::Path, sync::Arc};
 
 fn main() -> eframe::Result {
     let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 700.0]).with_drag_and_drop(true),
+        // Fills the screen at launch; the inner size is what "restore" goes back to.
+        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 700.0]).with_maximized(true).with_drag_and_drop(true),
         ..Default::default()
     };
     keep_quit_shortcut_in_app(&mut options);
