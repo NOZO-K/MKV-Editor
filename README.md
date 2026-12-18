@@ -324,26 +324,22 @@ ROBUSTNESS_ITERS=2500 cargo test -p subs --test robustness
 
 ## Releases
 
-The version is written in one place, [`Cargo.toml`](Cargo.toml), and shared by every crate. What
-each version changes is listed in the [changelog](CHANGELOG.md): add a line under *Unreleased* with
-each change a user would notice.
+The changes of each version are on the [releases page](https://github.com/NOZO-K/MKV-Editor/releases).
 
-To publish a version:
+To publish a version, open **Actions → Release → Run workflow** on `main`:
 
-1. On a branch, run `scripts/release.sh prepare 0.2.0`: it sets the version and dates the changelog
-   entries. Commit, open a pull request, merge it.
-2. Tag the merged commit and push the tag:
+| Field | What to choose |
+|---|---|
+| Version | `patch` for fixes, `minor` for features, `major` for breaking changes |
+| Notes | Optional: a few words shown above the list of changes |
+| Rehearsal | Tests and builds on the three systems without publishing; the archives stay on the run page |
 
-```bash
-git switch main && git pull
-git tag v0.2.0 && git push origin v0.2.0
-```
+The [Release workflow](.github/workflows/release.yml) computes the version from the latest tag, tests
+and builds the programs, then creates the tag and publishes. If anything fails, no tag is created.
+The notes list the titles of the pull requests merged since the previous version, so give them clear
+titles.
 
-The [Release workflow](.github/workflows/release.yml) then checks that the tag, the version and the
-changelog agree and that the commit is on `main`, runs the tests, builds the programs on the three
-systems and publishes them with the changelog entry as notes. A published version is never
-replaced. To try the builds without publishing anything, run the workflow by hand from the
-*Actions* tab.
+The version is not kept in the sources: a build from source reports `0.0.0-dev`.
 
 ---
 

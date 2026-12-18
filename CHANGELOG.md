@@ -1,12 +1,8 @@
 # Changelog
 
-What changes for users, version by version. Versions follow [Semantic Versioning](https://semver.org);
-`scripts/release.sh prepare X.Y.Z` moves the *Unreleased* entries under a new one.
-
-## [Unreleased]
-
-### Fixed
-- Damaged files holding absurd times are refused or clamped instead of showing wrong values.
+The changes of each version are listed on the
+[releases page](https://github.com/NOZO-K/MKV-Editor/releases). This file is no longer updated: it keeps
+the history of the first versions.
 
 ## [0.1.1] - 2026-12-18
 
