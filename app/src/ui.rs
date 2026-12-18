@@ -1,7 +1,7 @@
 //! Widgets: toolbar, search bar, line list, status bar and dialogs.
 
 use crate::{
-    app::{App, Dialog, Loaded, Note, Row, Tone},
+    app::{App, Dialog, Loaded, Note, Row, Times, Tone},
     history::Change,
     i18n::{fill, Lang},
 };
@@ -659,13 +659,25 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
         let number = RichText::new(index.to_string());
         ui.label(if matching { number.strong().color(c.warning) } else { number });
     });
-    cell(ui, TIME_W, ROW_H, centered(), |ui| {
-        let start = subs::format_time(cue.start_ms);
-        let label = ui.label(RichText::new(&start).monospace());
-        if let Some(duration) = cue.duration_ms {
-            label.on_hover_text(format!("{start} – {}", subs::format_time(cue.start_ms + duration)));
+    let original = Times::of(cue);
+    let mut times = l.times[i].clone().unwrap_or_else(|| original.clone());
+    let valid = times.parse(cue).is_some();
+    if deleted {
+        cell(ui, TIME_W, ROW_H, centered(), |ui| {
+            let label = ui.label(RichText::new(&original.start).monospace().weak().strikethrough());
+            if !original.end.is_empty() {
+                label.on_hover_text(format!("{} – {}", original.start, original.end));
+            }
+        });
+    } else {
+        let labels = [line(lang.start_line()), line(lang.end_line())];
+        time_fields(ui, ("times", i), &mut times, valid, labels);
+        let after = (times != original).then_some(times);
+        if after != l.times[i] {
+            cx.typed = Some(Change::Times { cue: i, before: l.times[i].clone(), after: after.clone() });
+            l.times[i] = after;
         }
-    });
+    }
     cell(ui, cx.text_width, ROW_H, centered(), |ui| {
         if deleted {
             let text = RichText::new(cue.text.replace('\n', " ")).strikethrough().weak();
@@ -681,6 +693,8 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
 
     let status: Status = if deleted {
         Some((lang.status_deleted().into(), c.danger, None))
+    } else if !valid {
+        Some((lang.status_times().into(), c.danger, Some(lang.tip_times().into())))
     } else if cue.is_modified() {
         Some(match subs::encode(&cue.text, cx.encoding) {
             Err(ch) => {
@@ -697,6 +711,8 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
                 }
             }
         })
+    } else if l.times[i].is_some() {
+        Some((lang.status_edited().into(), c.accent, None))
     } else if cue.had_decode_errors {
         Some((lang.status_bad_bytes().into(), c.warning, Some(lang.tip_bad_bytes().into())))
     } else {
@@ -722,6 +738,25 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
     mark
 }
 
+/// The start and end of a line, one above the other.
+fn time_fields(ui: &mut egui::Ui, salt: impl egui::AsIdSalt + Copy, times: &mut Times, valid: bool, labels: [String; 2]) {
+    let danger = colors(ui).danger;
+    cell(ui, TIME_W, ROW_H, Layout::top_down(Align::Min), |ui| {
+        ui.spacing_mut().interact_size.y = 22.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for (n, (value, label)) in [&mut times.start, &mut times.end].into_iter().zip(labels).enumerate() {
+            let mut field = egui::TextEdit::singleline(value)
+                .id_salt((salt, n))
+                .font(TextStyle::Monospace)
+                .desired_width(TIME_W - 10.0);
+            if !valid {
+                field = field.text_color(danger);
+            }
+            name(&ui.add(field), egui::WidgetType::TextEdit, label);
+        }
+    });
+}
+
 /// A new line: its times are typed too.
 fn draft_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, id: u64) -> Option<Color32> {
     let lang = cx.lang;
@@ -733,17 +768,9 @@ fn draft_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, id: u64) ->
 
     cell(ui, CHECK_W, ROW_H, centered(), |_| {});
     cell(ui, NUMBER_W, ROW_H, centered(), |ui| ui.label(RichText::new("+").strong().color(c.added)));
-    cell(ui, TIME_W, ROW_H, Layout::top_down(Align::Min), |ui| {
-        ui.spacing_mut().interact_size.y = 22.0;
-        ui.spacing_mut().item_spacing.y = 4.0;
-        for (value, label) in [(&mut draft.start, lang.start_new()), (&mut draft.end, lang.end_new())] {
-            let mut field = egui::TextEdit::singleline(value).font(TextStyle::Monospace).desired_width(TIME_W - 10.0);
-            if !valid {
-                field = field.text_color(c.danger);
-            }
-            name(&ui.add(field), egui::WidgetType::TextEdit, label.into());
-        }
-    });
+    let mut times = Times { start: draft.start.clone(), end: draft.end.clone() };
+    time_fields(ui, ("new times", id), &mut times, valid, [lang.start_new().into(), lang.end_new().into()]);
+    (draft.start, draft.end) = (times.start, times.end);
     cell(ui, cx.text_width, ROW_H, centered(), |ui| {
         let edit = egui::TextEdit::multiline(&mut draft.text)
             .id_salt(("new", id))

@@ -51,7 +51,7 @@ cargo run -p mkv-editor --release -- movie.mkv # or open it directly
 ```mermaid
 flowchart LR
     A[Open an .mkv<br/>drag & drop or Ctrl/⌘+O] --> B[Pick the subtitle track<br/>and the encoding]
-    B --> C[Edit, add,<br/>delete lines,<br/>with preview]
+    B --> C[Edit text and times,<br/>add, delete lines,<br/>with preview]
     C --> D[Save<br/>Ctrl/⌘+S]
     D --> E[(The .mkv is<br/>patched in place)]
 ```
@@ -59,7 +59,7 @@ flowchart LR
 1. Launch `mkv-editor` and drop a `.mkv` file into the window (any other file type is rejected).
 2. Choose the subtitle track. The encoding is detected (UTF-8 unless the bytes are not valid UTF-8);
    if the text looks wrong, pick another one. New and modified lines are written in that encoding.
-3. Edit, add and delete lines directly in the list. Everything stays **pending** until you save
+3. Edit text and times, add and delete lines directly in the list. Everything stays **pending** until you save
    (the track and encoding are locked meanwhile).
 4. Press **Ctrl+S** (**⌘S** on macOS): changes are written into the file. You are asked first only
    if the end of the file has to be rewritten.
@@ -81,6 +81,7 @@ reported by the engine, such as why a damaged file was rejected, stay in English
 | Action | How | Written when |
 |---|---|---|
 | ✏️ Edit a line | Click its text and type | On save (Ctrl/⌘+S) |
+| ⏱ Change a line's times | Click its start or end time and type | On save |
 | ➕ Add a line | **➕** on a row, **➕ Add line** or Ctrl/⌘+N, then type | On save |
 | 🗑 Delete lines | **🗑** on a row, or tick lines → **🗑 Delete (N)** | On save |
 | 🔍 Search / replace | Ctrl/⌘+F → filter, case matching, **Replace all** | On save |
@@ -92,8 +93,9 @@ Each pending change is marked by a colored bar **and** a word in the *Status* co
 
 | Status | Meaning |
 |---|---|
-| • Edited | The new text fits where the old one was |
+| • Edited | New times, or a new text that fits where the old one was |
 | ⚠ Longer | The end of the file will have to be shifted |
+| ⚠ Check times | A time is not `h:mm:ss.mmm`, or the end is not after the start: fix it before saving |
 | + New | A line that is not in the file yet |
 | × Deleted | Struck through, removed on save; **↺** on the row restores it |
 
@@ -111,6 +113,16 @@ Each pending change is marked by a colored bar **and** a word in the *Status* co
 While changes are pending, the bottom of the window says what saving will do: written in place,
 or end of the file shifted (and how much would be rewritten). In the second case, saving asks for
 confirmation.
+
+### ⏱ Changing times
+- Type the new start or end (`h:mm:ss.mmm`) in the *Time* column. Each line is changed on its own:
+  there is no shifting of the whole track.
+- A small shift is patched where the line is: a few bytes, and the file size does not change.
+- A line is **moved** inside the file when its place no longer suits its time, typically when it
+  starts more than 0.5 s earlier than before. It is then written like a new line, which may require
+  shifting the end of the file (you are asked first). WebVTT cue settings move with it.
+- A line whose start changes loses its Cues (index) entry.
+- The list is sorted again after saving.
 
 ### ➕ Adding a line
 - A new row appears under the line you were on, with its start and end times filled in; change

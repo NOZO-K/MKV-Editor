@@ -522,3 +522,54 @@ fn the_language_is_chosen_in_the_window_and_remembered() {
     app.load_preferences(Some(choice));
     assert_eq!(app.lang, Lang::French);
 }
+
+/// (start, duration) of every subtitle line of the file, in time order.
+fn times(path: &Path) -> Vec<(i64, u64)> {
+    let f = MkvFile::open(path).unwrap();
+    let mut times: Vec<_> = f.subtitle_blocks(SRT).unwrap().iter().map(|b| (b.timestamp, b.duration.unwrap())).collect();
+    times.sort_unstable();
+    times
+}
+
+/// Replaces the content of the field named `label`, as typed by hand.
+fn retype(h: &mut Harness<'static, App>, label: &str, value: &str) {
+    h.get_by_label(label).focus();
+    h.run_steps(2);
+    shortcut(h, Modifiers::COMMAND, Key::A);
+    type_here(h, value);
+}
+
+#[test]
+fn the_times_of_a_line_are_edited_and_written_on_save() {
+    let path = fixture("retime");
+    let len = std::fs::metadata(&path).unwrap().len();
+    let mut h = harness(&path);
+    retype(&mut h, "Start of line 2", "0:00:02.200");
+    retype(&mut h, "End of line 2", "0:00:03.900");
+    assert!(h.state().dirty());
+    assert_eq!(times(&path)[1], (2000, 1000), "nothing written before saving");
+    save(&mut h);
+    assert_eq!(times(&path), [(500, 1000), (2200, 1700), (3500, 1000)], "{:?}", h.state().status);
+    assert_eq!(texts(&path), ["Hello world", "Second line éàç", "Third"]);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), len);
+    assert!(!h.state().dirty());
+}
+
+#[test]
+fn wrong_times_block_saving_and_can_be_undone() {
+    let path = fixture("bad_times");
+    let original = std::fs::read(&path).unwrap();
+    let mut h = harness(&path);
+    retype(&mut h, "End of line 1", "0:00:00.100"); // before the start
+    click(&mut h, "💾 Save");
+    assert!(!h.state().saving());
+    let status = h.state().status.clone().unwrap();
+    assert!(status.0 && status.1.starts_with("Line 1:"), "{status:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    click(&mut h, "Discard changes");
+    assert!(!h.state().dirty());
+    click(&mut h, "↺ Undo");
+    assert!(h.state().dirty());
+    click(&mut h, "↺ Undo");
+    assert!(!h.state().dirty(), "typing back to the file's times leaves nothing to save");
+}

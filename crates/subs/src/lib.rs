@@ -186,6 +186,32 @@ fn block_text(text: &str, is_ass: bool) -> String {
     }
 }
 
+fn ticks(file: &MkvFile, ms: i64) -> i64 {
+    (ms as i128 * 1_000_000 / file.timestamp_scale.max(1) as i128) as i64
+}
+
+/// New times for a line of the file; `end_ms` is `None` to leave a line without duration that way.
+/// A side that does not change keeps its exact value in ticks.
+pub fn retime(file: &MkvFile, cue: &Cue, start_ms: i64, end_ms: Option<i64>) -> Result<edit::Retime, Error> {
+    if start_ms < 0 || end_ms.is_some_and(|end| end <= start_ms) {
+        return Err(Error::BadTimes);
+    }
+    let block = cue.block;
+    let timestamp = if start_ms == cue.start_ms { block.timestamp } else { ticks(file, start_ms) };
+    let old_end_ms = cue.duration_ms.map(|d| cue.start_ms.saturating_add(d));
+    let duration = match end_ms {
+        None => block.duration,
+        Some(end) => {
+            let end = match block.duration {
+                Some(d) if Some(end) == old_end_ms => block.timestamp.saturating_add(d as i64),
+                _ => ticks(file, end),
+            };
+            Some(end.saturating_sub(timestamp).max(1) as u64)
+        }
+    };
+    Ok(edit::Retime { block, timestamp, duration })
+}
+
 /// Builds a new line for `track`. For ASS, the style is copied from the line preceding it and
 /// it takes the smallest ReadOrder unused by `cues` and by `others`, the new lines already built
 /// for the same save.
@@ -233,11 +259,10 @@ pub fn new_line(
     let body = encode(&block_text(text, kind == TextKind::Ass), enc)
         .map_err(|ch| Error::Unmappable { index: 0, ch, encoding: enc.name() })?;
     data.extend(body);
-    let ticks = |ms: i64| (ms as i128 * 1_000_000 / file.timestamp_scale.max(1) as i128) as i64;
     Ok(edit::Insert {
         track: track.number,
-        timestamp: ticks(start_ms),
-        duration: ticks(end_ms - start_ms).max(1) as u64,
+        timestamp: ticks(file, start_ms),
+        duration: ticks(file, end_ms - start_ms).max(1) as u64,
         data,
     })
 }

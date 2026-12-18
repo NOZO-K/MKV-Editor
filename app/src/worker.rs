@@ -14,6 +14,9 @@ use std::{
 };
 use subs::Cue;
 
+/// New start and end of a line of the file; `None`: they do not change.
+pub type NewTimes = Option<(i64, Option<i64>)>;
+
 /// A line to create.
 #[derive(Clone)]
 pub struct NewLine {
@@ -27,6 +30,8 @@ pub struct Request {
     pub file: MkvFile,
     pub track: u64,
     pub cues: Vec<Cue>,
+    /// `times[i]`: new times of `cues[i]`.
+    pub times: Vec<NewTimes>,
     /// `delete[i]`: remove `cues[i]`.
     pub delete: Vec<bool>,
     pub new_lines: Vec<NewLine>,
@@ -38,6 +43,7 @@ pub struct Request {
 /// The pending changes of a track.
 pub struct Changes<'a> {
     pub cues: &'a [Cue],
+    pub times: &'a [NewTimes],
     pub delete: &'a [bool],
     pub new_lines: &'a [NewLine],
 }
@@ -128,8 +134,14 @@ pub fn plan(
             inserts.push(line);
         }
     }
+    let mut retimes = Vec::new();
+    for (i, (cue, times)) in changes.cues.iter().zip(changes.times).enumerate() {
+        if let (Some((start_ms, end_ms)), false) = (*times, changes.delete.get(i) == Some(&true)) {
+            retimes.push(subs::retime(file, cue, start_ms, end_ms).map_err(describe)?);
+        }
+    }
     let opts = edit::Options { allow_rewrite, compact_deletions: false };
-    edit::plan_full(file, &edits, &deletes, &inserts, opts).map_err(|e| match e {
+    edit::plan_retimed(file, &edits, &deletes, &inserts, &retimes, opts).map_err(|e| match e {
         edit::Error::NoRoom { rewrite_bytes, .. } => fill(lang.no_room(), &[("size", &lang.size(rewrite_bytes))]),
         edit::Error::NoCluster { .. } => lang.no_cluster().into(),
         other => other.to_string(),
@@ -138,12 +150,14 @@ pub fn plan(
 
 fn run(request: Request, progress: &Progress, ctx: &egui::Context) -> Outcome {
     let r = &request;
-    let changes = Changes { cues: &r.cues, delete: &r.delete, new_lines: &r.new_lines };
+    let changes = Changes { cues: &r.cues, times: &r.times, delete: &r.delete, new_lines: &r.new_lines };
     let plan = match plan(&r.file, r.track, &changes, r.encoding, r.allow_rewrite, r.lang) {
         Ok(p) => p,
         Err(message) => return Outcome::Refused { file: Box::new(request.file), message },
     };
-    let edited = r.cues.iter().enumerate().filter(|(i, c)| c.is_modified() && r.delete.get(*i) != Some(&true)).count();
+    let edited = (r.cues.iter().zip(&r.times).enumerate())
+        .filter(|(i, (c, times))| (c.is_modified() || times.is_some()) && r.delete.get(*i) != Some(&true))
+        .count();
     let what = r.lang.changes(edited, r.new_lines.len(), r.delete.iter().filter(|d| **d).count());
     let lang = r.lang;
     let path = request.path.clone();

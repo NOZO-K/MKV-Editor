@@ -89,9 +89,17 @@ fn exercise(path: &Path) {
             subs::new_line(&file, track, &cues, start, start.saturating_add(900), "new", enc, &[])
                 .into_iter()
                 .collect();
-        for compact_deletions in [false, true] {
+        // A small shift, patched in place, and a large one, which moves the line.
+        let retimes: Vec<_> = [(cues.len() - 1, 100), (0, 9_000)]
+            .into_iter()
+            .filter_map(|(i, shift)| {
+                let start = cues[i].start_ms.saturating_add(shift);
+                subs::retime(&file, &cues[i], start, Some(start.saturating_add(700))).ok()
+            })
+            .collect();
+        for (compact_deletions, retimes) in [(false, &[][..]), (true, &[][..]), (false, &retimes[..])] {
             let opts = edit::Options { allow_rewrite: true, compact_deletions };
-            let Ok(plan) = edit::plan_full(&file, &edits, &deletes, &inserts, opts) else { continue };
+            let Ok(plan) = edit::plan_retimed(&file, &edits, &deletes, &inserts, retimes, opts) else { continue };
             let copy = path.with_extension("applied.mkv");
             fs::copy(path, &copy).unwrap();
             edit::apply(&copy, &plan).expect("an accepted plan must be applicable");

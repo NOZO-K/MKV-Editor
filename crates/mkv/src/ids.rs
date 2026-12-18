@@ -29,6 +29,7 @@ pub const TIMESTAMP_SCALE: u32 = 0x2AD7B1;
 pub const SEEK: u32 = 0x4DBB;
 pub const SEEK_ID: u32 = 0x53AB;
 pub const SEEK_POSITION: u32 = 0x53AC;
+pub const CUE_DURATION: u32 = 0xB2;
 pub const CUE_POINT: u32 = 0xBB;
 pub const CUE_TRACK_POSITIONS: u32 = 0xB7;
 pub const CUE_CLUSTER_POSITION: u32 = 0xF1;

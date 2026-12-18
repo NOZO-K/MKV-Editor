@@ -1,6 +1,6 @@
 //! Undo / redo of the changes that are not written to the file yet.
 
-use crate::app::Draft;
+use crate::app::{Draft, Times};
 
 /// Keystrokes on the same line closer than this (seconds) are undone together.
 const TYPING_PAUSE: f64 = 1.0;
@@ -10,6 +10,8 @@ const TYPING_PAUSE: f64 = 1.0;
 pub enum Change {
     /// The text of a line of the file (`cue` is its index in the track).
     Text { cue: usize, before: String, after: String },
+    /// The times of a line of the file (`None`: as in the file).
+    Times { cue: usize, before: Option<Times>, after: Option<Times> },
     /// A line of the file marked for deletion, or restored.
     Deleted { cue: usize, after: bool },
     /// A new line added (`before` is `None`), edited, or removed (`after` is `None`).
@@ -20,6 +22,7 @@ impl Change {
     fn is_noop(&self) -> bool {
         match self {
             Change::Text { before, after, .. } => before == after,
+            Change::Times { before, after, .. } => before == after,
             Change::Deleted { .. } => false,
             Change::Draft { before, after } => before == after,
         }
@@ -29,6 +32,10 @@ impl Change {
     fn merge(&mut self, next: &Change) -> bool {
         match (self, next) {
             (Change::Text { cue, after, .. }, Change::Text { cue: other, after: new, .. }) if cue == other => {
+                after.clone_from(new);
+                true
+            }
+            (Change::Times { cue, after, .. }, Change::Times { cue: other, after: new, .. }) if cue == other => {
                 after.clone_from(new);
                 true
             }
