@@ -16,4 +16,4 @@ sys-locale = "0.3.2"
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
 [dev-dependencies]
-egui_kittest = "0.35"
+egui_kittest = "0.38"
