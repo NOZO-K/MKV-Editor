@@ -14,6 +14,8 @@ pub enum Error {
     NoSegment,
     #[error("malformed EBML data: {0}")]
     Ebml(#[from] ebml::VintError),
+    #[error("damaged file: {0}")]
+    Damaged(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +121,9 @@ impl MkvFile {
                         .find(|c| c.id == ids::TIMESTAMP_SCALE)
                     {
                         timestamp_scale = read_uint(&buf[c.data_offset() as usize..c.end as usize]);
+                        if timestamp_scale == 0 {
+                            return Err(Error::Damaged("the timestamp scale is zero"));
+                        }
                     }
                 }
                 ids::TRACKS => tracks = parse_tracks(buf, &h)?,
@@ -127,6 +132,10 @@ impl MkvFile {
                         .filter_map(Result::ok)
                         .find(|c| c.id == ids::TIMESTAMP)
                         .map_or(0, |c| read_uint(&buf[c.data_offset() as usize..c.end as usize]));
+                    // Line times are signed: later than this, they would turn negative.
+                    if i64::try_from(ts).is_err() {
+                        return Err(Error::Damaged("a cluster timestamp is out of range"));
+                    }
                     clusters.push(ClusterInfo { header: h, timestamp: ts });
                 }
                 _ => {}
@@ -144,9 +153,10 @@ impl MkvFile {
         &self.segment
     }
 
-    /// Converts timestamp ticks to milliseconds.
+    /// Converts timestamp ticks to milliseconds, clamped to the range of the result.
     pub fn ticks_to_ms(&self, ticks: i64) -> i64 {
-        (i128::from(ticks) * i128::from(self.timestamp_scale) / 1_000_000) as i64
+        let ms = i128::from(ticks).saturating_mul(i128::from(self.timestamp_scale)) / 1_000_000;
+        ms.clamp(i64::MIN.into(), i64::MAX.into()) as i64
     }
 
     pub fn subtitle_tracks(&self) -> impl Iterator<Item = &Track> {

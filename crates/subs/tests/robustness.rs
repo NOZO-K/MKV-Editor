@@ -76,6 +76,7 @@ fn exercise(path: &Path) {
     for track in subs::editable_tracks(&file) {
         let _ = subs::detect_encoding(&file, track);
         let Ok(mut cues) = subs::load_cues(&file, track, enc) else { continue };
+        let _ = subs::export(&file, track, &cues, enc);
         for c in &cues {
             edit::max_data_len(&file, &c.block);
         }
