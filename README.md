@@ -242,7 +242,8 @@ cargo test --workspace
 Covers the core and the interface, driven without a window (`egui_kittest`).
 
 The [CI workflow](.github/workflows/ci.yml) runs Clippy and the tests on Linux, macOS and Windows
-on every push and pull request.
+on every push to a pull request
+and every time `main` is updated (merge or direct push).
 
 `crates/subs/tests/robustness.rs` feeds thousands of damaged files to the parser and the writer,
 which must report an error and never crash. For a longer campaign (slow, each write is synced):

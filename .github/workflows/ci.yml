@@ -1,8 +1,11 @@
 name: CI
 
 on:
-  push:
+  # Every push to a pull request (opening it included).
   pull_request:
+  # A branch merged into main (this also covers a direct push to main).
+  push:
+    branches: [main]
 
 permissions:
   contents: read
