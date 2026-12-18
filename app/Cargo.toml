@@ -1,5 +1,6 @@
 [package]
 name = "mkv-editor"
+rust-version = "1.96"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

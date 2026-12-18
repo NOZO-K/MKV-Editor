@@ -5,6 +5,15 @@ What changes for users, version by version. Versions follow [Semantic Versioning
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
+### Changed
+- Updated the interface library (egui 0.38) and encoding detection (chardetng 1.0).
+- Building from source now requires Rust 1.96 or later.
+
+### Fixed
+- Screen readers now announce the track and encoding lists and the text of each line.
+
 ## [0.1.0] - 2026-12-18
 
 First published version.
