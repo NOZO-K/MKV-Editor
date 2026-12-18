@@ -100,12 +100,11 @@ fn header_text(bytes: &[u8], enc: &'static Encoding) -> String {
 
 fn end_ms(cues: &[ExportLine], i: usize) -> i64 {
     let start = cues[i].start_ms;
-    match cues[i].duration_ms {
-        Some(d) => start + d,
-        None => {
-            let next = cues[i + 1..].iter().map(|c| c.start_ms).find(|&s| s > start);
-            next.map_or(start + DEFAULT_DURATION_MS, |n| n.min(start + DEFAULT_DURATION_MS))
-        }
+    if let Some(d) = cues[i].duration_ms {
+        start + d
+    } else {
+        let next = cues[i + 1..].iter().map(|c| c.start_ms).find(|&s| s > start);
+        next.map_or(start + DEFAULT_DURATION_MS, |n| n.min(start + DEFAULT_DURATION_MS))
     }
 }
 

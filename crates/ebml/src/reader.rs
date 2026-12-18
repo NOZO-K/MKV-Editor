@@ -16,7 +16,7 @@ pub struct Header {
 
 impl Header {
     pub fn data_offset(&self) -> u64 {
-        self.offset + self.header_len as u64
+        self.offset + u64::from(self.header_len)
     }
     pub fn data_len(&self) -> u64 {
         self.end - self.data_offset()
@@ -72,5 +72,5 @@ impl Iterator for Children<'_> {
 
 /// Reads an unsigned integer element payload (big endian, 0..=8 bytes).
 pub fn read_uint(data: &[u8]) -> u64 {
-    data.iter().fold(0u64, |a, &b| (a << 8) | b as u64)
+    data.iter().fold(0u64, |a, &b| (a << 8) | u64::from(b))
 }

@@ -79,6 +79,7 @@ pub struct MkvFile {
 impl MkvFile {
     pub fn open(path: &Path) -> Result<Self, Error> {
         let file = File::open(path)?;
+        #[allow(unsafe_code)] // the only unsafe code of the project
         // SAFETY: read-only map; concurrent external truncation is a documented risk.
         let mmap = unsafe { Mmap::map(&file)? };
         Self::from_mmap(mmap)
@@ -125,8 +126,7 @@ impl MkvFile {
                     let ts = children(buf, h.data_offset(), h.end)
                         .filter_map(Result::ok)
                         .find(|c| c.id == ids::TIMESTAMP)
-                        .map(|c| read_uint(&buf[c.data_offset() as usize..c.end as usize]))
-                        .unwrap_or(0);
+                        .map_or(0, |c| read_uint(&buf[c.data_offset() as usize..c.end as usize]));
                     clusters.push(ClusterInfo { header: h, timestamp: ts });
                 }
                 _ => {}
@@ -146,7 +146,7 @@ impl MkvFile {
 
     /// Converts timestamp ticks to milliseconds.
     pub fn ticks_to_ms(&self, ticks: i64) -> i64 {
-        (ticks as i128 * self.timestamp_scale as i128 / 1_000_000) as i64
+        (i128::from(ticks) * i128::from(self.timestamp_scale) / 1_000_000) as i64
     }
 
     pub fn subtitle_tracks(&self) -> impl Iterator<Item = &Track> {
@@ -169,7 +169,7 @@ impl MkvFile {
                             match sub.id {
                                 ids::BLOCK => block = Some(sub),
                                 ids::BLOCK_DURATION => {
-                                    duration = Some(read_uint(&buf[sub.data_offset() as usize..sub.end as usize]))
+                                    duration = Some(read_uint(&buf[sub.data_offset() as usize..sub.end as usize]));
                                 }
                                 _ => {}
                             }
@@ -225,7 +225,7 @@ fn make_block(
     let text_offset = block.data_offset() + info.data_start as u64;
     Some(SubtitleBlock {
         track,
-        timestamp: (cluster.timestamp as i64).saturating_add(info.rel_timecode as i64),
+        timestamp: (cluster.timestamp as i64).saturating_add(i64::from(info.rel_timecode)),
         duration,
         container,
         block,

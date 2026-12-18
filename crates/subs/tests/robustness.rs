@@ -114,7 +114,7 @@ fn damaged_files_never_panic() {
     let default_hook = std::panic::take_hook();
     static LOCATION: Mutex<String> = Mutex::new(String::new());
     std::panic::set_hook(Box::new(|info| {
-        *LOCATION.lock().unwrap() = info.location().map(|l| l.to_string()).unwrap_or_default();
+        *LOCATION.lock().unwrap() = info.location().map(std::string::ToString::to_string).unwrap_or_default();
     }));
     // panic location -> first case that triggered it
     let mut failures = BTreeMap::new();
@@ -129,7 +129,7 @@ fn damaged_files_never_panic() {
                 let msg = p
                     .downcast_ref::<String>()
                     .cloned()
-                    .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .or_else(|| p.downcast_ref::<&str>().map(std::string::ToString::to_string))
                     .unwrap_or_default();
                 let at = LOCATION.lock().unwrap().clone();
                 failures.entry(at.clone()).or_insert_with(|| format!("{at}: {msg} ({name} seed {seed})"));

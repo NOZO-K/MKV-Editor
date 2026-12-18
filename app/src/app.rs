@@ -482,7 +482,7 @@ impl App {
                 self.hint = (cues.iter().any(|c| c.had_decode_errors))
                     .then(|| subs::detect_encoding(file, t).ok())
                     .flatten()
-                    .map(|e| e.name())
+                    .map(subs::Encoding::name)
                     .filter(|n| *n != enc.name());
                 l.deleted = vec![false; cues.len()];
                 l.times = vec![None; cues.len()];

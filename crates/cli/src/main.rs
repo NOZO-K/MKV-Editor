@@ -258,24 +258,26 @@ fn main() -> ExitCode {
         _ => None,
     };
     let encoding = match encoding.or(positional) {
-        Some(name) => match subs::known_encoding(&name) {
-            Some(enc) => Some(enc),
-            None => {
+        Some(name) => {
+            if let Some(enc) = subs::known_encoding(&name) {
+                Some(enc)
+            } else {
                 eprintln!("unknown or unsupported encoding: {name}");
                 return ExitCode::from(2);
             }
-        },
+        }
         None => None,
     };
     let res = match args.get(1).map(String::as_str) {
         Some("list") if args.len() == 3 => list(Path::new(&args[2])),
-        Some("dump") if args.len() == 4 => match args[3].parse() {
-            Ok(t) => dump(Path::new(&args[2]), t, encoding),
-            Err(_) => {
+        Some("dump") if args.len() == 4 => {
+            if let Ok(t) = args[3].parse() {
+                dump(Path::new(&args[2]), t, encoding)
+            } else {
                 eprintln!("track must be a number");
                 return ExitCode::from(2);
             }
-        },
+        }
         Some("delete") if args.len() >= 5 => {
             let (Ok(t), Ok(i)) = (args[3].parse(), args[4].parse()) else {
                 eprintln!("track and cue index must be numbers");

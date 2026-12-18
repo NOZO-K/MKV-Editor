@@ -227,9 +227,9 @@ pub fn max_data_len(file: &MkvFile, b: &SubtitleBlock) -> usize {
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
         if probe(mid) {
-            lo = mid
+            lo = mid;
         } else {
-            hi = mid - 1
+            hi = mid - 1;
         }
     }
     (lo..(lo + 9).min(region_len + 1)).rev().find(|&n| probe(n)).unwrap_or(lo)
@@ -306,7 +306,7 @@ fn block_time(buf: &[u8], el: &ebml::Header, cluster: u64) -> Option<i64> {
         _ => return None,
     };
     let info = mkv::parse_block(&buf[block.data_offset() as usize..block.end as usize])?;
-    Some((cluster as i64).saturating_add(info.rel_timecode as i64))
+    Some((cluster as i64).saturating_add(i64::from(info.rel_timecode)))
 }
 
 /// How far (in ns) a retimed line may stay stored ahead of its time: a player holds a line read
@@ -587,7 +587,7 @@ pub fn plan_retimed(
             resized.push(*b);
         } else {
             let relative = i16::from_be_bytes([buf[b.text_offset as usize - 3], buf[b.text_offset as usize - 2]]);
-            let cluster = b.timestamp.saturating_sub(relative as i64);
+            let cluster = b.timestamp.saturating_sub(i64::from(relative));
             let rel = i16::try_from(r.timestamp.saturating_sub(cluster))
                 .map_err(|_| Error::NoCluster { timestamp: r.timestamp })?;
             timecodes.insert(b.text_offset - 3, rel.to_be_bytes());

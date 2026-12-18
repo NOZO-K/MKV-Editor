@@ -200,7 +200,7 @@ fn block_text(text: &str, is_ass: bool) -> String {
 }
 
 fn ticks(file: &MkvFile, ms: i64) -> i64 {
-    (ms as i128 * 1_000_000 / file.timestamp_scale.max(1) as i128) as i64
+    (i128::from(ms) * 1_000_000 / i128::from(file.timestamp_scale.max(1))) as i64
 }
 
 /// New times for a line of the file; `end_ms` is `None` to leave a line without duration that way.

@@ -3,6 +3,7 @@ name = "mkvsub"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 mkv = { path = "../mkv" }
@@ -10,3 +11,6 @@ ebml = { path = "../ebml" }
 edit = { path = "../edit" }
 subs = { path = "../subs" }
 encoding_rs = "0.8"
+
+[lints]
+workspace = true

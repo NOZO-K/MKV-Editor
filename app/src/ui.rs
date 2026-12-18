@@ -92,12 +92,12 @@ fn primary(ui: &egui::Ui, label: &str) -> egui::Button<'static> {
 }
 
 /// Gives a widget without visible text a name (screen readers, UI tests).
-fn name(response: &egui::Response, kind: egui::Role, label: String) {
-    response.widget_info(|| egui::WidgetInfo::labeled(kind, true, label.clone()));
+fn name(response: &egui::Response, kind: egui::Role, label: &str) {
+    response.widget_info(|| egui::WidgetInfo::labeled(kind, true, label));
 }
 
-fn icon_button(ui: &mut egui::Ui, icon: &str, label: String) -> bool {
-    let response = ui.add(egui::Button::new(icon).frame_when_inactive(false)).on_hover_text(&label);
+fn icon_button(ui: &mut egui::Ui, icon: &str, label: &str) -> bool {
+    let response = ui.add(egui::Button::new(icon).frame_when_inactive(false)).on_hover_text(label);
     name(&response, egui::Role::Button, label);
     response.clicked()
 }
@@ -155,7 +155,7 @@ fn shortcut_label(key: &str) -> String {
 fn shortcuts(app: &mut App, ctx: &egui::Context) {
     // The search fields keep their own text undo.
     let in_search_field = ctx
-        .memory(|m| m.focused())
+        .memory(eframe::egui::Memory::focused)
         .is_some_and(|id| id == egui::Id::unique(FIND_ID) || id == egui::Id::unique(REPLACE_ID));
     let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
     if pressed(Modifiers::COMMAND, Key::Q) {
@@ -402,7 +402,7 @@ fn file_row(app: &mut App, ui: &mut egui::Ui) {
                 })
                 .response
                 .on_disabled_hover_text(lang.locked());
-            name(&track_list, egui::Role::ComboBox, lang.track().into());
+            name(&track_list, egui::Role::ComboBox, lang.track());
             let encoding_label = ui.label(lang.encoding());
             egui::ComboBox::from_id_salt("enc")
                 .selected_text(app.enc_name.clone())
@@ -447,7 +447,7 @@ fn search_bar(app: &mut App, ui: &mut egui::Ui) {
             .hint_text(lang.find())
             .desired_width(160.0);
         let response = ui.add(field);
-        name(&response, egui::Role::TextInput, lang.find().into());
+        name(&response, egui::Role::TextInput, lang.find());
         if std::mem::take(&mut app.search.focus) {
             response.request_focus();
         }
@@ -459,7 +459,7 @@ fn search_bar(app: &mut App, ui: &mut egui::Ui) {
             .id(egui::Id::unique(REPLACE_ID))
             .hint_text(lang.replace_with())
             .desired_width(160.0);
-        name(&ui.add(field), egui::Role::TextInput, lang.replace_with().into());
+        name(&ui.add(field), egui::Role::TextInput, lang.replace_with());
         if ui.add_enabled(hits > 0, egui::Button::new(lang.replace_all())).clicked() {
             app.replace_all();
         }
@@ -504,7 +504,7 @@ fn list_header(app: &mut App, ui: &mut egui::Ui) {
             let mut all = shown > 0 && ticked == shown;
             let checkbox = egui::Checkbox::without_text(&mut all).indeterminate(ticked > 0 && ticked < shown);
             let response = ui.add_enabled(shown > 0, checkbox);
-            name(&response, egui::Role::CheckBox, lang.select_all().into());
+            name(&response, egui::Role::CheckBox, lang.select_all());
             if response.clicked() {
                 select = Some(all);
             }
@@ -655,7 +655,7 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
 
     cell(ui, CHECK_W, ROW_H, centered(), |ui| {
         let response = ui.add_enabled(!deleted, egui::Checkbox::without_text(&mut ticked));
-        name(&response, egui::Role::CheckBox, line(lang.select_line()));
+        name(&response, egui::Role::CheckBox, &line(lang.select_line()));
         if response.clicked() {
             cx.actions.push(Action::Tick(i, ticked, ui.input(|input| input.modifiers.shift)));
         }
@@ -693,7 +693,7 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
         let edit =
             egui::TextEdit::multiline(&mut cue.text).id_salt(("cue", i)).desired_rows(2).desired_width(cx.text_width);
         let response = text_field(ui, cx, Row::Cue(i), edit);
-        name(&response, egui::Role::TextInput, line(lang.text_line()));
+        name(&response, egui::Role::TextInput, &line(lang.text_line()));
         if response.changed() {
             cx.typed = Some(Change::Text { cue: i, before, after: cue.text.clone() });
         }
@@ -731,14 +731,14 @@ fn cue_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, i: usize, mat
 
     actions_cell(ui, |ui| {
         if deleted {
-            if icon_button(ui, "↺", line(lang.restore_line())) {
+            if icon_button(ui, "↺", &line(lang.restore_line())) {
                 cx.actions.push(Action::ToggleDelete(Row::Cue(i)));
             }
         } else {
-            if icon_button(ui, "➕", line(lang.add_after())) {
+            if icon_button(ui, "➕", &line(lang.add_after())) {
                 cx.actions.push(Action::Add(Row::Cue(i)));
             }
-            if icon_button(ui, "🗑", line(lang.delete_line())) {
+            if icon_button(ui, "🗑", &line(lang.delete_line())) {
                 cx.actions.push(Action::ToggleDelete(Row::Cue(i)));
             }
         }
@@ -766,7 +766,7 @@ fn time_fields(
             if !valid {
                 field = field.text_color(danger);
             }
-            name(&ui.add(field), egui::Role::TextInput, label);
+            name(&ui.add(field), egui::Role::TextInput, &label);
         }
     });
 }
@@ -792,7 +792,7 @@ fn draft_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, id: u64) ->
             .desired_rows(2)
             .desired_width(cx.text_width);
         let response = text_field(ui, cx, row, edit);
-        name(&response, egui::Role::TextInput, lang.text_new().into());
+        name(&response, egui::Role::TextInput, lang.text_new());
     });
     let status: Status = Some(if draft.times().is_some() {
         (lang.status_new().into(), c.added, None)
@@ -805,10 +805,10 @@ fn draft_row(ui: &mut egui::Ui, cx: &mut RowContext, l: &mut Loaded, id: u64) ->
         cx.typed = Some(Change::Draft { before: Some(before), after: Some(draft.clone()) });
     }
     actions_cell(ui, |ui| {
-        if icon_button(ui, "➕", lang.add_after_new().into()) {
+        if icon_button(ui, "➕", lang.add_after_new()) {
             cx.actions.push(Action::Add(row));
         }
-        if icon_button(ui, "🗑", lang.remove_new().into()) {
+        if icon_button(ui, "🗑", lang.remove_new()) {
             cx.actions.push(Action::ToggleDelete(row));
         }
     });
