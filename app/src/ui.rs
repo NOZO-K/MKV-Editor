@@ -190,12 +190,11 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
         pick_export(app);
     }
     if let Some(t) = new_track {
-        app.load_track(t);
+        app.show_track(t);
     }
     if enc_changed {
-        if let Some(t) = app.loaded.as_ref().map(|l| l.track) {
-            app.load_track(t);
-        }
+        let name = app.enc_name.clone();
+        app.set_encoding(&name);
     }
 }
 

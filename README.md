@@ -57,7 +57,8 @@ flowchart LR
 ```
 
 1. Launch `mkv-editor` and drop a `.mkv` file into the window (any other file type is rejected).
-2. Choose the subtitle track and, if the text looks wrong, the encoding (UTF-8 by default).
+2. Choose the subtitle track. The encoding is detected (UTF-8 unless the bytes are not valid UTF-8);
+   if the text looks wrong, pick another one. New and modified lines are written in that encoding.
 3. Edit lines directly in the table. Modified lines stay **pending** until you save
    (the track and encoding are locked meanwhile).
 4. Press **Ctrl+S** (**⌘S** on macOS): changes are written into the file.
@@ -149,6 +150,7 @@ cargo run -p mkvsub -- export movie.mkv 3 subtitles.srt  # export track 3
 ```
 
 `--allow-rewrite` allows shifting the end of the file when a change does not fit in place.
+`--encoding <name>` (for `dump`, `set`, `add`, `export`) replaces the detected encoding.
 
 ---
 

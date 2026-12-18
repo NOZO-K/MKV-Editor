@@ -315,3 +315,22 @@ fn ass_export_keeps_the_header_and_never_overwrites_without_permission() {
     assert!(subs::write_export(&source, &out, &ass, false).is_err());
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "keep me");
 }
+
+#[test]
+fn legacy_encoding_is_applied_when_opening() {
+    let path = fixture("detect");
+    let mut h = harness(&path);
+    h.state_mut().set_encoding("windows-1252");
+    // Every line: a single one among UTF-8 lines would rightly leave the track in UTF-8.
+    for cue in &mut h.state_mut().loaded.as_mut().unwrap().cues {
+        cue.text = "Où étiez-vous passés ? Ça a été très désagréable.".into();
+    }
+    h.state_mut().allow_rewrite = true;
+    h.run_steps(3);
+    click(&mut h, "💾 Save");
+    wait_saved(&mut h);
+
+    let h = harness(&path);
+    assert_eq!(h.state().enc_name, "windows-1252");
+    assert!(h.state().loaded.as_ref().unwrap().cues[0].text.starts_with("Où étiez"));
+}

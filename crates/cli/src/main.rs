@@ -56,24 +56,40 @@ fn list(path: &Path) -> Result<(), mkv::Error> {
     Ok(())
 }
 
-fn dump(path: &Path, track: u64) -> Result<(), mkv::Error> {
+type Encoding = &'static encoding_rs::Encoding;
+
+/// The `--encoding` choice, or else what the track's bytes call for.
+fn encoding_for(f: &MkvFile, track: u64, chosen: Option<Encoding>) -> Encoding {
+    if let Some(enc) = chosen {
+        return enc;
+    }
+    let detected = f.tracks.iter().find(|t| t.number == track).and_then(|t| subs::auto_encoding(f, t).ok());
+    let enc = detected.unwrap_or(encoding_rs::UTF_8);
+    if enc != encoding_rs::UTF_8 {
+        eprintln!("(encoding detected: {}; use --encoding to choose another)", enc.name());
+    }
+    enc
+}
+
+fn dump(path: &Path, track: u64, chosen: Option<Encoding>) -> Result<(), mkv::Error> {
     let f = MkvFile::open(path)?;
+    let enc = encoding_for(&f, track, chosen);
     for b in f.subtitle_blocks(track)? {
-        let text = String::from_utf8_lossy(&f.bytes()[b.text_offset as usize..(b.text_offset + b.text_len) as usize]);
+        let (text, _) = subs::decode(&f.bytes()[b.text_offset as usize..(b.text_offset + b.text_len) as usize], enc);
         println!("{:>8} +{:<6} @{:<8} {}", b.timestamp, b.duration.unwrap_or(0), b.text_offset, text.replace('\n', "\\n"));
     }
     Ok(())
 }
 
-fn set(path: &Path, track: u64, index: usize, text: &str, enc_name: &str, allow_rewrite: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn set(path: &Path, track: u64, index: usize, text: &str, chosen: Option<Encoding>, allow_rewrite: bool) -> Result<(), Box<dyn std::error::Error>> {
     match edit::recover(path)? {
         edit::Recovery::RolledBack => eprintln!("(rolled back an interrupted edit)"),
         edit::Recovery::Completed => eprintln!("(finished an interrupted edit)"),
         edit::Recovery::Nothing => {}
     }
-    let enc = subs::encoding_by_name(enc_name);
     let f = MkvFile::open(path)?;
     let t = f.tracks.iter().find(|t| t.number == track).ok_or("no such track")?.clone();
+    let enc = encoding_for(&f, track, chosen);
     let mut cues = subs::load_cues(&f, &t, enc)?;
     let cue = cues.get_mut(index.checked_sub(1).ok_or("index is 1-based")?).ok_or("no such cue")?;
     cue.text = text.replace("\\n", "\n");
@@ -88,7 +104,8 @@ fn set(path: &Path, track: u64, index: usize, text: &str, enc_name: &str, allow_
 fn delete(path: &Path, track: u64, index: usize, compact: bool, allow_rewrite: bool) -> Result<(), Box<dyn std::error::Error>> {
     let f = MkvFile::open(path)?;
     let t = f.tracks.iter().find(|t| t.number == track).ok_or("no such track")?.clone();
-    let cues = subs::load_cues(&f, &t, subs::encoding_by_name("UTF-8"))?;
+    // Deleting writes no text: the encoding is irrelevant.
+    let cues = subs::load_cues(&f, &t, encoding_rs::UTF_8)?;
     let cue = cues.get(index.checked_sub(1).ok_or("index is 1-based")?).ok_or("no such cue")?;
     let freed = cue.block.container.end - cue.block.container.offset;
     let plan = edit::plan_with(&f, &[], &[cue.block], edit::Options { allow_rewrite, compact_deletions: compact })?;
@@ -98,11 +115,11 @@ fn delete(path: &Path, track: u64, index: usize, compact: bool, allow_rewrite: b
     Ok(())
 }
 
-fn add(path: &Path, track: u64, start: &str, end: &str, text: &str, allow_rewrite: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn add(path: &Path, track: u64, start: &str, end: &str, text: &str, chosen: Option<Encoding>, allow_rewrite: bool) -> Result<(), Box<dyn std::error::Error>> {
     edit::recover(path)?;
-    let enc = subs::encoding_by_name("UTF-8");
     let f = MkvFile::open(path)?;
     let t = f.tracks.iter().find(|t| t.number == track).ok_or("no such track")?.clone();
+    let enc = encoding_for(&f, track, chosen);
     let cues = subs::load_cues(&f, &t, enc)?;
     let time = |s: &str| subs::parse_time(s).ok_or("invalid time (expected h:mm:ss.mmm)");
     let line = subs::new_line(&f, &t, &cues, time(start)?, time(end)?, &text.replace("\\n", "\n"), enc)?;
@@ -114,10 +131,10 @@ fn add(path: &Path, track: u64, start: &str, end: &str, text: &str, allow_rewrit
     Ok(())
 }
 
-fn export(path: &Path, track: u64, destination: &Path, enc_name: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let enc = subs::encoding_by_name(enc_name);
+fn export(path: &Path, track: u64, destination: &Path, chosen: Option<Encoding>) -> Result<(), Box<dyn std::error::Error>> {
     let f = MkvFile::open(path)?;
     let t = f.tracks.iter().find(|t| t.number == track).ok_or("no such track")?;
+    let enc = encoding_for(&f, track, chosen);
     let cues = subs::load_cues(&f, t, enc)?;
     let damaged = cues.iter().filter(|c| c.had_decode_errors).count();
     if damaged > 0 {
@@ -156,10 +173,35 @@ fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
     let allow_rewrite = args.iter().any(|a| a == "--allow-rewrite");
     args.retain(|a| a != "--allow-rewrite");
+    // `--encoding <name>`, or a trailing positional name for `set` and `export`.
+    let mut encoding = None;
+    if let Some(i) = args.iter().position(|a| a == "--encoding") {
+        if i + 1 >= args.len() {
+            eprintln!("--encoding needs a name, e.g. --encoding windows-1252");
+            return ExitCode::from(2);
+        }
+        encoding = Some(args.remove(i + 1));
+        args.remove(i);
+    }
+    let positional = match args.get(1).map(String::as_str) {
+        Some("set") => args.get(6).cloned(),
+        Some("export") => args.get(5).cloned(),
+        _ => None,
+    };
+    let encoding = match encoding.or(positional) {
+        Some(name) => match subs::known_encoding(&name) {
+            Some(enc) => Some(enc),
+            None => {
+                eprintln!("unknown or unsupported encoding: {name}");
+                return ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
     let res = match args.get(1).map(String::as_str) {
         Some("list") if args.len() == 3 => list(Path::new(&args[2])),
         Some("dump") if args.len() == 4 => match args[3].parse() {
-            Ok(t) => dump(Path::new(&args[2]), t),
+            Ok(t) => dump(Path::new(&args[2]), t, encoding),
             Err(_) => {
                 eprintln!("track must be a number");
                 return ExitCode::from(2);
@@ -182,7 +224,7 @@ fn main() -> ExitCode {
                 eprintln!("track must be a number");
                 return ExitCode::from(2);
             };
-            if let Err(e) = add(Path::new(&args[2]), t, &args[4], &args[5], &args[6], allow_rewrite) {
+            if let Err(e) = add(Path::new(&args[2]), t, &args[4], &args[5], &args[6], encoding, allow_rewrite) {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
@@ -193,8 +235,7 @@ fn main() -> ExitCode {
                 eprintln!("track must be a number");
                 return ExitCode::from(2);
             };
-            let enc = args.get(5).map(String::as_str).unwrap_or("UTF-8");
-            if let Err(e) = export(Path::new(&args[2]), t, Path::new(&args[4]), enc) {
+            if let Err(e) = export(Path::new(&args[2]), t, Path::new(&args[4]), encoding) {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
@@ -206,15 +247,14 @@ fn main() -> ExitCode {
                 eprintln!("track and cue index must be numbers");
                 return ExitCode::from(2);
             };
-            let enc = args.get(6).map(String::as_str).unwrap_or("UTF-8");
-            if let Err(e) = set(Path::new(&args[2]), t, i, &args[5], enc, allow_rewrite) {
+            if let Err(e) = set(Path::new(&args[2]), t, i, &args[5], encoding, allow_rewrite) {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
             Ok(())
         }
         _ => {
-            eprintln!("usage: mkvsub list <file.mkv>\n       mkvsub dump <file.mkv> <track-number>\n       mkvsub set <file.mkv> <track> <cue#> <text> [encoding] [--allow-rewrite]   (edits IN PLACE)\n       mkvsub delete <file.mkv> <track> <cue#> [--compact] [--allow-rewrite]   (default: space becomes a Void)\n       mkvsub add <file.mkv> <track> <start> <end> <text> [--allow-rewrite]\n       mkvsub export <file.mkv> <track> <output.srt|ass|ssa|vtt> [encoding]\n       mkvsub verify <file.mkv>   (cluster CRC check)");
+            eprintln!("usage: mkvsub list <file.mkv>\n       mkvsub dump <file.mkv> <track-number>\n       mkvsub set <file.mkv> <track> <cue#> <text> [encoding] [--allow-rewrite]   (edits IN PLACE)\n       mkvsub delete <file.mkv> <track> <cue#> [--compact] [--allow-rewrite]   (default: space becomes a Void)\n       mkvsub add <file.mkv> <track> <start> <end> <text> [--allow-rewrite]\n       (add --encoding <name> to dump/set/add/export; detected from the track by default)\n       mkvsub export <file.mkv> <track> <output.srt|ass|ssa|vtt> [encoding]\n       mkvsub verify <file.mkv>   (cluster CRC check)");
             return ExitCode::from(2);
         }
     };

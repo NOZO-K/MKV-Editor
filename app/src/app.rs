@@ -66,6 +66,8 @@ struct Pending {
 pub struct App {
     pub loaded: Option<Loaded>,
     pub enc_name: String,
+    /// The encoding was picked by hand: stop detecting it for this file.
+    pub enc_manual: bool,
     pub hint: Option<&'static str>,
     pub allow_rewrite: bool,
     pub search: Search,
@@ -85,6 +87,7 @@ impl Default for App {
         Self {
             loaded: None,
             enc_name: "UTF-8".into(),
+            enc_manual: false,
             hint: None,
             allow_rewrite: false,
             search: Search::default(),
@@ -120,6 +123,7 @@ impl App {
             return self.error("There are unsaved changes: save or revert them before opening another file.");
         }
         self.enc_name = "UTF-8".into();
+        self.enc_manual = false;
         self.search = Search::default();
         self.open(path, None);
     }
@@ -157,6 +161,7 @@ impl App {
                 "This file has no text subtitle track (SRT/ASS/WebVTT)."
             });
         };
+        let requested = track.is_some();
         let track = track.filter(|t| tracks.iter().any(|(n, _)| n == t)).unwrap_or(first);
         self.loaded = Some(Loaded {
             path: path.to_path_buf(),
@@ -171,8 +176,47 @@ impl App {
         });
         let skipped = (encoded > 0)
             .then(|| format!("{encoded} compressed or encrypted subtitle track(s) are not shown: editing them is not supported."));
-        self.status = note.map(str::to_string).or(skipped).map(|n| (false, n));
+        let notice = note.map(str::to_string).or(skipped).map(|n| (false, n));
+        self.status = None;
+        // `requested` is set when reloading after a write: the encoding must not change then.
+        if requested {
+            self.load_track(track);
+        } else {
+            self.show_track(track);
+        }
+        if notice.is_some() && !self.status.as_ref().is_some_and(|s| s.0) {
+            self.status = notice; // takes precedence over the detected encoding
+        }
+    }
+
+    /// Switches to `track`, detecting its encoding unless one was picked by hand.
+    pub fn show_track(&mut self, track: u64) {
+        let detected = self.loaded.as_ref().filter(|_| !self.enc_manual).and_then(|l| {
+            let file = l.file.as_ref()?;
+            let t = file.tracks.iter().find(|t| t.number == track)?;
+            subs::auto_encoding(file, t).ok()
+        });
+        const DETECTED: &str = "Encoding detected: ";
+        if self.status.as_ref().is_some_and(|s| s.1.starts_with(DETECTED)) {
+            self.status = None; // about the previous track
+        }
+        if let Some(enc) = detected {
+            self.enc_name = enc.name().to_string();
+            if enc.name() != "UTF-8" {
+                let message = format!("{DETECTED}{}. If the text looks wrong, pick another one in the list.", enc.name());
+                self.status = Some((false, message));
+            }
+        }
         self.load_track(track);
+    }
+
+    /// Re-decodes the shown track with an encoding picked by hand.
+    pub fn set_encoding(&mut self, name: &str) {
+        self.enc_name = name.to_string();
+        self.enc_manual = true;
+        if let Some(track) = self.loaded.as_ref().map(|l| l.track) {
+            self.load_track(track);
+        }
     }
 
     /// (Re)decodes the selected track with the current encoding. Discards unsaved edits.
